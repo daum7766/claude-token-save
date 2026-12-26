@@ -62,9 +62,8 @@ import { createRequire } from 'node:module';
 import { planKitFileUpdate, migrateLegacyZones, legacyHashOf } from './kitMerge.js';
 import { analyzeClaudeMd, claudeMdSettingsOf, claudeMdVerdict } from './claudeMdTidy.js';
 import { PROFILES, PROFILE_KEY_OWNER, RETIRED_POLICY_KEYS, profileOf } from './kitProfile.js';
-import { loadDefinitions, entriesFor, selectableBundles, optionIds, expandFiles, inUnchosenOption } from './kitBundles.js';
+import { loadDefinitions, entriesFor, selectableBundles, optionIds, expandFiles, inUnchosenOption, omittedKey } from './kitBundles.js';
 import { syncHooks, labelOf, compareHooks, scriptPathsOf, normalizeCommand } from './kitHooks.js';
-import { RECORDS_DIR } from './claudeProjectPaths.js';
 
 const require = createRequire(import.meta.url);
 const lockApi = require('./kitInstalled.cjs');
@@ -488,7 +487,7 @@ const OBSOLETE_CONFIG_KEYS = ['goalMethodDeclined', 'checklistDeclined', 'knownO
 // 권한과 보호 스위치다. 원칙은 「명령은 보호를 느슨하게 바꾸지 않는다」이다. 키트의 어떤 명령(install, update, set-profile, --config-unset)도 이 키를 느슨한 쪽으로 바꾸지 않고, 푸는 것은 사용자가 답한 뒤 --config-set으로만 한다.
 // 조이는 쪽은 명령이 한다: 회사용으로 가는 set-profile과 다른 profile로 다시 돌린 install은 retroWriteAllow를 끄고 retro-write-allow 훅 등록을 빼며 retroMode를 ask로 하고 notes로 알린다. commitCheck는 사용자 커밋에 걸리는 장치라 어느 쪽으로도 바꾸지 않고 notes로만 알린다.
 // 키가 없으면 안전한 쪽으로 읽힌다: retroWriteAllow는 허용 안 함(훅이 true일 때만 허용), commitCheck는 검사(commit-msg 훅이 off일 때만 건너뜀), retroMode는 ask.
-// 까닭: 보호를 푸는 것은 사용자 승인 몫이고 조이는 것은 승인이 필요 없는데, 둘을 가르지 않고 조합마다 따로 막으면 조합 막음이 회차마다 새로 나왔다(12회차: 끊긴 처음 설치를 회사용으로 다시 돌리면 쓰기 허용이 소리 없이 남음).
+// 까닭: 보호를 푸는 것은 사용자 승인 몫이고 조이는 것은 승인이 필요 없는데, 둘을 가르지 않고 조합마다 따로 막으면 조합 막음이 되풀이해 새로 나왔다(끊긴 처음 설치를 회사용으로 다시 돌리면 쓰기 허용이 소리 없이 남음).
 const PROTECTED_SWITCHES = ['retroWriteAllow', 'commitCheck'];
 
 // config에 남은 옛 판정 키를 지우고 지운 키 이름을 돌려준다. 값은 읽지 않는다(profile이 정함).
@@ -705,7 +704,7 @@ function headSource(kit) {
   };
 }
 
-// diff, sync, 커밋 검사가 쓰는 문맥이다. 원본 폴더는 --kit, 없으면 설치본 config의 kitSourcePath다.
+// diff, sync, 커밋 검사가 쓰는 문맥이다. 원본 폴더는 --kit, 없으면 설치본 config의 kitSourcePath, 그것도 없으면 이 스크립트가 든 키트 폴더다(설치본에서 돌면 없음).
 function makeHeadContext(opts, { requireSourcePath = false } = {}) {
   const cfg = configDir();
   const sub = path.join(cfg, 'subagent-system');
@@ -715,7 +714,7 @@ function makeHeadContext(opts, { requireSourcePath = false } = {}) {
   if (!isObject(config)) throw new Error('config.json 최상위가 객체가 아닙니다');
   const hasPath = typeof config.kitSourcePath === 'string' && config.kitSourcePath.trim() !== '';
   if (requireSourcePath && !hasPath) throw new Error('config.json에 kitSourcePath가 없어 거절합니다. 원본 폴더가 있는 설치에서만 sync를 돌립니다');
-  const kitRaw = opts.kit ?? (hasPath ? config.kitSourcePath : null);
+  const kitRaw = opts.kit ?? (hasPath ? config.kitSourcePath : hasKitDefs(defaultKitRoot(), cfg) ? defaultKitRoot() : null);
   if (!kitRaw) throw new Error('원본 폴더를 모릅니다. --kit으로 알리거나 config.json에 kitSourcePath를 적으세요');
   const kit = path.resolve(kitRaw);
   if (kit === cfg) throw new Error('설치본을 원본으로 쓸 수 없습니다');
@@ -744,7 +743,7 @@ function markExecutable(ctx, e) {
   if (e.exec && !ctx.dry && process.platform !== 'win32') fs.chmodSync(e.dest, 0o755);
 }
 
-// 내용은 같은데 실행 권한만 빠진 훅 파일이다. 내용만 견주면 놓쳐, git이 훅을 조용히 건너뛴다(설치본 검수 9회차 5번).
+// 내용은 같은데 실행 권한만 빠진 훅 파일이다. 내용만 견주면 놓쳐, git이 훅을 조용히 건너뛴다.
 function lacksExec(e) {
   if (!e.exec || process.platform === 'win32') return false;
   try {
@@ -776,7 +775,7 @@ function adaptText(ctx, key, text) {
 
 // ---- 묶음 정의, 고르기, 깐 상태 기록 ----
 
-// 깐 상태 기록이 없는 옛 설치에서도 늘 깔려 있던 묶음이다. 이 묶음의 고를 항목과 나머지 묶음은 파일이 있을 때만 깐 것으로 본다(설계 10절).
+// 깐 상태 기록이 없는 옛 설치에서도 늘 깔려 있던 묶음이다. 이 묶음의 고를 항목과 나머지 묶음은 파일이 있을 때만 깐 것으로 본다.
 const ASSUMED_BUNDLES = ['routing', 'company', 'feedback'];
 const OLD_FLAGS_GONE = '--rules, --skills, --hooks는 없어졌습니다. 묶음은 --bundles <이름,…|all|none>, 고를 항목은 --options <묶음.항목,…|default|none>으로 고릅니다';
 
@@ -843,7 +842,7 @@ function selectionFromLock(defs, lock) {
   return { bundles, options, missing };
 }
 
-// 깐 상태 기록이 없는 옛 설치가 무엇을 깔았는지 파일로 추정한다(설계 10절). 늘 깔렸던 묶음(ASSUMED_BUNDLES)은 깐 것으로, 나머지는 그 묶음 파일이 하나라도 있으면 깐 것으로 본다.
+// 깐 상태 기록이 없는 옛 설치가 무엇을 깔았는지 파일로 추정한다. 늘 깔렸던 묶음(ASSUMED_BUNDLES)은 깐 것으로, 나머지는 그 묶음 파일이 하나라도 있으면 깐 것으로 본다.
 // 고를 항목은 그 항목 파일이 있을 때만 켠다. 규칙이 주제별로 나뉘기 전 kit-recommended.md가 있으면 회사 규칙의 항목을 모두 켠다.
 function estimateSelection(cfg, defs, config) {
   const exists = (key) => fs.existsSync(path.join(cfg, ...key.split('/')));
@@ -871,7 +870,7 @@ function estimateSelection(cfg, defs, config) {
   const skill = exists('skills/git-work/SKILL.md');
   const hook = exists('subagent-system/hooks/git/commit-msg');
   if (bundles.includes('work-git') && skill !== hook) {
-    notes.push(`옛 설치가 ${skill ? 'git-work 스킬만' : 'commit-msg 훅만'} 골랐지만 work-git 묶음은 스킬과 commit-msg의 왜/전제 검사를 함께 깝니다. 한쪽이 필요 없으면 remove --bundles work-git으로 묶음째 빼세요`);
+    notes.push(`옛 설치가 ${skill ? 'git-work 스킬만' : 'commit-msg 훅만'} 골랐지만 work-git 묶음은 스킬과 커밋 메시지 검사를 함께 깝니다. 한쪽이 필요 없으면 remove --bundles work-git으로 묶음째 빼세요`);
   }
   if (!hook && bundles.some((n) => ['work-git', 'feedback'].includes(n))) {
     notes.push('옛 설치가 commit-msg 훅을 고르지 않았습니다. 이제 git 훅 이어 부르기가 바닥에 깔리고 work-git, feedback 묶음의 커밋 검사 조각이 함께 놓입니다. 저장소의 core.hooksPath를 이 설정 폴더의 subagent-system/hooks/git으로 건 저장소에서만 검사가 돌며, 끄려면 사용자에게 묻고 --config-set으로 commitCheck를 \"off\"로 바꿉니다');
@@ -898,7 +897,7 @@ function kitPartsFor(defs, selection, commit) {
 }
 
 // 로컬 조각 기록. oldLock이 있으면(기록을 갱신하는 명령) 키트 정의가 없는 로컬 묶음 가운데 기록에 없는 것은 더하지 않는다.
-// 왜: remove로 뺀 로컬 묶음이 다음 update에 되살아나면 안 된다(설계 1.5 「로컬 항목을 지우는 것은 remove와 uninstall뿐」). 처음 기록을 만드는 install과 옛 설치 추정은 oldLock을 null로 부른다.
+// 왜: remove로 뺀 로컬 묶음이 다음 update에 되살아나면 안 된다(로컬 항목을 지우는 것은 remove와 uninstall뿐이다). 처음 기록을 만드는 install과 옛 설치 추정은 oldLock을 null로 부른다.
 function localPartsFor(defs, selection, oldLock = null) {
   const have = new Set(['base', ...selection.bundles]);
   const out = {};
@@ -1194,7 +1193,7 @@ function kitRemovedKeys(ctx, entries, extra = []) {
 }
 
 // 키트 git 기록에서 선택 항목(규칙, 스킬)의 이름 바꿈을 찾아 옛 키 → 지금 키로 잇는다. 고른 규칙의 이름이 바뀌면 옛 이름만 지우고 새 이름은 깔지 않아
-// 고른 항목이 소리 없이 사라졌다(설치본 검수 8회차 4번). git이 없거나 기록을 못 읽으면 빈 표다.
+// 고른 항목이 소리 없이 사라졌다. git이 없거나 기록을 못 읽으면 빈 표다.
 function kitRenames(ctx) {
   const out = runGit(ctx, ['log', '-M', '--diff-filter=R', '--name-status', '--format=', 'HEAD', '--', 'subagent-system/rules', 'subagent-system/skills']);
   const map = new Map();
@@ -1214,7 +1213,7 @@ function kitRenames(ctx) {
   return map;
 }
 
-// 공개판처럼 묶음 일부만 내보낸 키트가 남기라고 한 파일 키 집합. 뺀 묶음이라고 적힌 묶음이 이 키트에 정말 있으면 전체 키트에 잘못 들어온 파일이라 보지 않는다(빈 집합).
+// 공개판처럼 묶음 일부만 내보낸 키트가 남기라고 한 파일 키(omittedKey로 가린 것) 집합. 뺀 묶음이라고 적힌 묶음이 이 키트에 정말 있으면 전체 키트에 잘못 들어온 파일이라 보지 않는다(빈 집합).
 function omittedKeep(ctx) {
   if (!ctx.src.exists('bundles/omitted.json')) return new Set();
   let data;
@@ -1239,12 +1238,12 @@ function dropOrphans(ctx, entries, recorded, report, plan = null) {
   const userCommands = userHookCommandsOf(plan);
   const keptForHooks = [];
   const baseRoot = path.join(ctx.sub, '.kit-base');
-  // 옛 해시 기록(--record-kit-hashes)은 설치본 스크립트 폴더 전체를 적어 설치본에서 더한 스크립트도 들어간다. 기준본(.kit-base)이 있는 설치는 그것으로만 가린다. 기록까지 보면 설치본 전용 스크립트를 키트에서 빠진 것으로 보고 지운다(2026-11-03 설치본 전용 검사 훅이 기대는 스크립트가 지워짐).
+  // 옛 해시 기록(--record-kit-hashes)은 설치본 스크립트 폴더 전체를 적어 설치본에서 더한 스크립트도 들어간다. 기준본(.kit-base)이 있는 설치는 그것으로만 가린다. 기록까지 보면 설치본 전용 스크립트를 키트에서 빠진 것으로 보고 지운다.
   const legacy = !fs.existsSync(baseRoot);
   const candidates = kitRemovedKeys(ctx, entries, legacy ? Object.keys(recorded ?? {}).filter((k) => /^subagent-system\/scripts\//.test(k)) : []);
   const renames = candidates.some((k) => /^(?:rules|skills)\//.test(k)) ? kitRenames(ctx) : new Map();
   report.renamed ??= [];
-  // 묶음 일부만 내보낸 키트(공개판)로 갱신하면 빠진 묶음의 파일은 지우지 않고 남겨 알린다(공개판 갱신 때 빠진 기능 b, 2026-11-07). 쓰던 기능을 갱신 한 번에 잃지 않게 하려는 것이다.
+  // 묶음 일부만 내보낸 키트(공개판)로 갱신하면 빠진 묶음의 파일은 지우지 않고 남겨 알린다. 쓰던 기능을 갱신 한 번에 잃지 않게 하려는 것이다.
   // 남기는 것은 omitted.json의 keep에 든 키(내보내기가 뺀 묶음 조각의 파일을 펼쳐 적음)뿐이다. 남은 묶음이 지우거나 이름 바꾼 파일은 영영 남지 않고 지워진다.
   const keep = omittedKeep(ctx);
   for (const key of candidates) {
@@ -1265,7 +1264,7 @@ function dropOrphans(ctx, entries, recorded, report, plan = null) {
         report.orphansKept.push(key);
         continue;
       }
-      if (keep.has(key)) {
+      if (keep.has(omittedKey(key))) {
         (report.orphansLeft ??= []).push(key);
         continue;
       }
@@ -1293,7 +1292,7 @@ function dropOrphans(ctx, entries, recorded, report, plan = null) {
 }
 
 // 끊긴 처음 설치를 다른 선택으로 다시 돌리면 앞 설치가 놓은 선택 항목이 남는다. 키트가 놓은 그대로(.kit-base와 같음)면 지우고, 고쳤거나 키트가 놓지 않은 같은 이름이면 두고 알린다.
-// 까닭: 남은 규칙은 「안 깔림」 보고와 달리 세션마다 읽히고, 다음 update는 디스크에 있는 것을 설치된 것으로 센다(22회차).
+// 까닭: 남은 규칙은 「안 깔림」 보고와 달리 세션마다 읽히고, 다음 update는 디스크에 있는 것을 설치된 것으로 센다.
 function dropUnchosen(ctx, defs, entries, command, report) {
   const have = new Set(entries.map((e) => e.key));
   const everything = entriesFor(defs, { bundles: selectableBundles(defs), options: optionIds(defs) }, { commandName: command });
@@ -1691,6 +1690,8 @@ function uninstall(rawArgs) {
   // 승인 창 기록은 훅이 쌓은 사용자 쪽 기록이라 지우지 않고 남는다고 알린다(없으면 알리지 않는다).
   const askLog = path.join(ctx.cfg, 'permission-asks.jsonl');
   if (fs.existsSync(askLog)) report.notes.push(`승인 창 기록 ${askLog}은 지우지 않고 남깁니다. 필요 없으면 직접 지우세요`);
+  const userSettingsFile = path.join(ctx.cfg, 'USER_SETTINGS.md');
+  if (fs.existsSync(userSettingsFile)) report.notes.push(`사용자 설정 문서 ${userSettingsFile}은 지우지 않고 남깁니다. 지우려면 사용자 CLAUDE.md의 @USER_SETTINGS.md 줄도 함께 빼세요`);
   // git 훅은 저장소마다 core.hooksPath로 걸었으므로 파일을 지워도 그 설정은 남아 저장소의 .git/hooks가 계속 돌지 않는다.
   report.notes.push('git 훅을 건 저장소가 있으면 git -C <저장소> config --local --unset core.hooksPath 로 풀어야 그 저장소의 .git/hooks가 다시 돕니다');
 
@@ -1739,7 +1740,7 @@ function uninstall(rawArgs) {
   if (fs.existsSync(records)) {
     if (opts.records === 'delete') {
       if (!ctx.dry) fs.rmSync(records, { recursive: true, force: true });
-      report.records = 'deleted';
+      report.records = `deleted: ${records}`;
     } else if (opts.records === 'keep') report.records = `kept: ${records}`;
     else {
       const to = path.resolve(opts.records);
@@ -1750,6 +1751,8 @@ function uninstall(rawArgs) {
       report.records = `moved: ${to}`;
     }
   }
+  const elsewhere = recordsElsewhere();
+  if (elsewhere) report.notes.push(`SUBAGENT_RECORDS_DIR가 가리키는 기록 폴더 ${elsewhere}는 지우거나 옮기지 않고 남깁니다`);
   if (!ctx.dry) {
     fs.rmSync(baseRoot, { recursive: true, force: true });
     for (const d of listDirsDeepFirst(ctx.sub)) if (!fs.readdirSync(d).length) fs.rmdirSync(d);
@@ -1791,7 +1794,7 @@ function setProfileCommand(rawArgs) {
       notes.push(`settings.json을 읽지 못해 남은 commit 확인 목록을 보이지 못했습니다(${e.message}). 고친 뒤 update --dry-run으로 settings.gitAsk.keptCommitAsks를 확인하세요`);
     }
   }
-  console.log(JSON.stringify({ mode: 'set-profile', file, profile: opts.positional[0], changes, notes, ...(settings ? { settings } : {}), ...(hook ? { writeAllowHook: hook } : {}), note: 'settings.json은 retroWriteAllow를 껐을 때 retro-write-allow 훅 등록만 뺍니다. 보호를 느슨하게 하는 변경과 commitCheck는 바꾸지 않았습니다. git 확인 항목은 update --git-ask로 맞춥니다' }, null, 2));
+  console.log(JSON.stringify({ mode: 'set-profile', file, profile: opts.positional[0], changes, notes, ...(settings ? { settings } : {}), ...(hook ? { writeAllowHook: hook } : {}), note: 'settings.json은 retroWriteAllow를 껐을 때 retro-write-allow 훅 등록만 뺍니다. 보호를 느슨하게 하는 변경과 commitCheck는 바꾸지 않았습니다. git 확인 항목은 git 관리 묶음이 깔려 있으면 update --git-ask로 맞춥니다' }, null, 2));
 }
 
 // 설치본의 install 값 보관 자리다. 묶음을 뺄 때 설치 값 자리(정의 description 줄, 체크리스트 「이 설치에서 더한 줄」, rates.json)를 여기 두고, 다시 넣을 때 되살린다.
@@ -1912,7 +1915,7 @@ function addCommand(rawArgs) {
 
 const ZONE_KEYS = (key) => key === CHECKLIST_KEY || DEF_KEY_RE.test(key);
 
-// 묶음을 뺀다(설계 5.3). 키트 조각 파일은 키트가 놓은 그대로면 지우고 고쳤으면 옆 백업으로 옮긴다. 설치 값 자리는 보관한다. 로컬 조각 파일, 설정 키, 기록은 남긴다.
+// 묶음을 뺀다. 키트 조각 파일은 키트가 놓은 그대로면 지우고 고쳤으면 옆 백업으로 옮긴다. 설치 값 자리는 보관한다. 로컬 조각 파일, 설정 키, 기록은 남긴다.
 function removeCommand(rawArgs) {
   const { opts, ctx, config, defs, lock, estimated } = addRemoveContext(rawArgs, 'remove');
   const names = [...new Set(splitList(opts.bundles))];
@@ -1936,7 +1939,7 @@ function removeCommand(rawArgs) {
   const baseRoot = path.join(ctx.sub, '.kit-base');
   const report = { mode: 'remove', dryRun: ctx.dry, configDir: ctx.cfg, bundles: names, removed: [], backedUp: [], keptValues: [], keptForUserHooks: [], notes: [] };
   if (estimated) report.notes.push('깐 상태 기록이 없는 옛 설치라 깐 묶음을 파일로 추정해 기록을 만들었습니다');
-  // 쓰는 차례: settings.json의 훅 등록, 깐 상태 기록, 파일 지우기. 거꾸로 하면 그 사이에 도는 세션이 지워진 스크립트를 부른다(설계 1.5).
+  // 쓰는 차례: settings.json의 훅 등록, 깐 상태 기록, 파일 지우기. 거꾸로 하면 그 사이에 도는 세션이 지워진 스크립트를 부른다.
   const settingsBackup = commitSettings(ctx, plan, 'remove');
   report.settings = { hooks: labelsOf(plan.changes), ...(settingsBackup ? { backup: settingsBackup } : {}) };
   if (!ctx.dry) lockApi.writeLock(ctx.cfg, lock2);
@@ -2094,7 +2097,7 @@ function diffCommand(rawArgs) {
     files.push(row);
   }
   for (const f of INSTALL_VALUE_FILES) if (fs.existsSync(path.join(ctx.cfg, ...f.split('/')))) installValues.push(f);
-  // 키트에서 지운 파일은 「설치본에만 있음」과 갈라 보인다. 섞으면 sync로 치울 것을 설치본 장치로 읽는다(설치본 검수 6회차 5번).
+  // 키트에서 지운 파일은 「설치본에만 있음」과 갈라 보인다. 섞으면 sync로 치울 것을 설치본 장치로 읽는다.
   const removed = kitRemovedKeys(ctx, entries).filter((k) => fs.existsSync(path.join(ctx.cfg, ...k.split('/'))));
   const localKeys = ctx.localEntries.map((e) => e.key);
   const extras = installedExtras(ctx, entries, removed, localKeys);
@@ -2200,7 +2203,7 @@ function syncCommand(rawArgs) {
     report.counts[row.status] = (report.counts[row.status] ?? 0) + 1;
     if (row.status !== 'unchanged') report.files.push(row);
   }
-  // 키트에서 지운 파일도 치운다. 덮어쓰기만 하면 지운 규칙과 스크립트가 설치본에 남아 계속 읽히고 돈다(설치본 검수 6회차 5번).
+  // 키트에서 지운 파일도 치운다. 덮어쓰기만 하면 지운 규칙과 스크립트가 설치본에 남아 계속 읽히고 돈다.
   dropOrphans(ctx, all, null, report, plan);
   if (lock2) {
     carryUserFiles(lock2, ctx.lock, report.files);
@@ -2288,20 +2291,20 @@ function checkStagedCommand(rawArgs) {
     return;
   }
   const kitByKey = new Map(kitEntries.filter((e) => e.kind === 'merge' || e.kind === 'code').map((e) => [e.key, e]));
-  // 이름 바꿈을 지움과 더함으로 풀어 읽는다(--no-renames). 바꾼 옛 이름도 지움으로 잡으려는 것이다(설치본 검수 7회차 5번).
+  // 이름 바꿈을 지움과 더함으로 풀어 읽는다(--no-renames). 바꾼 옛 이름도 지움으로 잡으려는 것이다.
   const rows = (gitOut(cfg, ['diff', '--cached', '--name-status', '--no-renames', '-z']) ?? '').split('\0').filter(Boolean);
   const staged = [];
   const blocked = [];
   for (let i = 0; i + 1 < rows.length; i += 2) {
     const [st, key] = [rows[i], rows[i + 1]];
-    // 키트가 놓는 파일을 지우거나 파일이 아닌 것(링크 등)으로 바꾸는 커밋도 원본과 어긋난다(6회차 6번, 7회차 5번). 정의를 빼는 것은 config.json removedDefs에 적으면 키트 목록에서 빠져 통과하고, 고르지 않은 선택 항목도 목록에 없다.
+    // 키트가 놓는 파일을 지우거나 파일이 아닌 것(링크 등)으로 바꾸는 커밋도 원본과 어긋난다. 정의를 빼는 것은 config.json removedDefs에 적으면 키트 목록에서 빠져 통과하고, 고르지 않은 선택 항목도 목록에 없다.
     if (st === 'D' || st === 'T') { if (kitByKey.has(key)) blocked.push(`${key} (${st === 'D' ? '지움' : '형식 바꿈'})`); }
     else staged.push(key);
   }
   for (const key of staged) {
     const e = kitByKey.get(key);
     if (!e) continue;
-    // 실행 권한을 뺀 커밋은 내용이 같아도 git 훅을 멈추게 한다(설치본 검수 9회차 5번).
+    // 실행 권한을 뺀 커밋은 내용이 같아도 git 훅을 멈추게 한다.
     if (e.exec && !(gitOut(cfg, ['ls-files', '-s', '--', key]) ?? '').startsWith('100755')) {
       blocked.push(`${key} (실행 권한 빠짐)`);
       continue;
@@ -2310,7 +2313,7 @@ function checkStagedCommand(rawArgs) {
     if (r.error || r.status !== 0) continue;
     const staged = normEol(maskZones(key, r.stdout));
     if (staged === normEol(maskZones(key, e.text))) continue;
-    // 키트가 앞선 파일에서 설치 값 자리만 고친 커밋은 원본과의 차이를 새로 만들지 않아 통과한다(설치본 검수 8회차 5번). 막을 때 키트가 앞섰으면 sync를 먼저 하라고 알린다.
+    // 키트가 앞선 파일에서 설치 값 자리만 고친 커밋은 원본과의 차이를 새로 만들지 않아 통과한다. 막을 때 키트가 앞섰으면 sync를 먼저 하라고 알린다.
     const h = spawnSync('git', ['-C', cfg, 'show', `HEAD:${key}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
     const headMasked = !h.error && h.status === 0 ? normEol(maskZones(key, h.stdout)) : null;
     if (headMasked === staged) continue;
@@ -2573,7 +2576,7 @@ function unownedCommand(rawArgs) {
   };
   for (const d of UNOWNED_DIRS) walk(d);
   found.sort();
-  const seenFile = path.join(RECORDS_DIR, 'unowned-seen.txt');
+  const seenFile = path.join(recordsDir(), 'unowned-seen.txt');
   const seen = new Set(fs.existsSync(seenFile) ? fs.readFileSync(seenFile, 'utf8').split('\n').filter(Boolean) : []);
   const fresh = found.filter((k) => !seen.has(k));
   if (opts.mark) {
@@ -2583,10 +2586,17 @@ function unownedCommand(rawArgs) {
   console.log(JSON.stringify({ total: found.length, new: fresh, marked: Boolean(opts.mark) }, null, 2));
 }
 
+// 쌓인 기록 폴더. 키트 폴더의 스크립트로 돌려도 설치본(설정 폴더)의 기록을 가리킨다: 지울 기록을 보이는 제거 안내가 빈 키트 폴더를 보이면 기록이 없다고 읽고 지운다.
+// uninstall은 설정 폴더의 기록만 다룬다. 환경 변수로 옮긴 폴더는 where와 uninstall이 따로 알린다(보인 폴더와 지우는 폴더가 다르면 안 본 기록이 사라진다).
+const installedRecords = () => path.join(configDir(), 'subagent-system', 'records');
+const recordsDir = () => process.env.SUBAGENT_RECORDS_DIR || installedRecords();
+const recordsElsewhere = () => (path.resolve(recordsDir()) === path.resolve(installedRecords()) ? '' : recordsDir());
+
 function whereCommand(rawArgs) {
   const opts = parseOptions(rawArgs);
   if (opts.positional.length) throw new Error(`모르는 인자: ${opts.positional.join(' ')}`);
-  console.log(RECORDS_DIR);
+  console.log(installedRecords());
+  if (recordsElsewhere()) console.log(`${recordsElsewhere()} (SUBAGENT_RECORDS_DIR, uninstall이 지우거나 옮기지 않음)`);
 }
 
 // CLAUDE.md 정리 제안을 묻고 마친 뒤 돌린다. 늘 읽히는 줄의 합이 기준을 넘으면 config의 claudeMdKeptLines에 줄 수를 적고, 이하이거나 CLAUDE.md가 없으면 그 키를 지운다.

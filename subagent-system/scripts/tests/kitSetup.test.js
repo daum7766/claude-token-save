@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { legacyHashOf } from '../kitMerge.js';
+import { omittedKey } from '../kitBundles.js';
 import { missingFiles, missingBundles, NOT_KIT_SOURCE } from './fixtures/installedLayout.js';
 
 const SCRIPTS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -855,7 +856,7 @@ describe('kit-setup.js update', () => {
     update(kit, cfg);
     fs.rmSync(path.join(kit, 'subagent-system/scripts/old.js'));
     kitPartFiles(kit, 'base', { remove: ['subagent-system/scripts/old.js'] });
-    kitSet(kit, 'bundles/omitted.json', JSON.stringify({ omitted: ['ghost'], keep: ['subagent-system/scripts/old.js'] }));
+    kitSet(kit, 'bundles/omitted.json', JSON.stringify({ omitted: ['ghost'], keep: [omittedKey('subagent-system/scripts/old.js')] }));
     const r = update(kit, cfg);
     assert.deepEqual(r.orphansRemoved, []);
     assert.deepEqual(r.orphansLeft, ['subagent-system/scripts/old.js']);
@@ -875,12 +876,12 @@ describe('kit-setup.js update', () => {
       kitPartFiles(kit, 'base', { remove: [`subagent-system/scripts/${name}`] });
     }
     // gone2.js만 keep에 든다. 뺀 묶음 ghost는 키트에 없으므로 keep을 믿는다.
-    kitSet(kit, 'bundles/omitted.json', JSON.stringify({ omitted: ['ghost'], keep: ['subagent-system/scripts/gone2.js'] }));
+    kitSet(kit, 'bundles/omitted.json', JSON.stringify({ omitted: ['ghost'], keep: [omittedKey('subagent-system/scripts/gone2.js')] }));
     const r = update(kit, cfg);
     assert.deepEqual(r.orphansRemoved, ['subagent-system/scripts/gone.js']);
     assert.deepEqual(r.orphansLeft, ['subagent-system/scripts/gone2.js']);
     // 전체 키트에 omitted.json이 잘못 들어와(base가 뺀 묶음이라 적힘) 있으면 고아 정리가 멈추지 않고 지운다.
-    kitSet(kit, 'bundles/omitted.json', JSON.stringify({ omitted: ['base'], keep: ['subagent-system/scripts/gone2.js'] }));
+    kitSet(kit, 'bundles/omitted.json', JSON.stringify({ omitted: ['base'], keep: [omittedKey('subagent-system/scripts/gone2.js')] }));
     const r2 = update(kit, cfg);
     assert.deepEqual(r2.orphansRemoved, ['subagent-system/scripts/gone2.js']);
     assert.equal(r2.orphansLeft, undefined);
@@ -1540,6 +1541,23 @@ describe('kit-setup.js uninstall', () => {
     assert.equal(exists(cfg, 'permission-asks.jsonl'), true);
   });
 
+  it('사용자 설정 문서가 있으면 지우지 않고 남는다고 notes로 알린다', () => {
+    const { kit, cfg } = setupInstalled();
+    write(cfg, 'USER_SETTINGS.md', '# 사용자 설정\n');
+    const r = unin(kit, cfg, '--records', 'keep');
+    assert.equal(r.notes.some((n) => n.includes('USER_SETTINGS.md')), true);
+    assert.equal(exists(cfg, 'USER_SETTINGS.md'), true);
+  });
+
+  it('키트 폴더의 스크립트로 돌린 where는 설정 폴더의 기록을 가리킨다', () => {
+    const { cfg } = setupInstalled();
+    const where = (env = {}) => run(['where'], { env: { CLAUDE_CONFIG_DIR: cfg, SUBAGENT_RECORDS_DIR: '', ...env } }).stdout.trim();
+    assert.equal(where(), path.join(cfg, 'subagent-system', 'records'));
+    const both = where({ SUBAGENT_RECORDS_DIR: '/tmp/rec' }).split('\n');
+    assert.equal(both[0], path.join(cfg, 'subagent-system', 'records'), '첫 줄은 uninstall이 다루는 폴더');
+    assert.match(both[1], /^\/tmp\/rec \(SUBAGENT_RECORDS_DIR/);
+  });
+
   it('손대지 않은 키트 파일은 지우고 고친 파일은 .bak-uninstall로 남기며 사용자 파일, 훅 밖 설정은 그대로 둔다', () => {
     const { kit, cfg } = setupInstalled();
     fs.writeFileSync(path.join(cfg, 'agents/opus-high.md'), '내가 고침');
@@ -1588,6 +1606,16 @@ describe('kit-setup.js uninstall', () => {
     const r = unin(kit, cfg, '--records', 'keep');
     assert.equal(r.hooksRemoved, 5);
     assert.deepEqual(read(path.join(cfg, 'settings.json')).hooks, { SubagentStop: [{ hooks: [{ type: 'command', command: 'node /home/me/usage-autolog.js' }] }] });
+  });
+
+  it('환경 변수로 옮긴 기록 폴더는 uninstall이 지우지 않고 notes로 알린다', () => {
+    const { kit, cfg } = setupInstalled();
+    const moved = tmpDir();
+    write(moved, 'subagent-usage.tsv', 'x\n');
+    const r = jsonOut(run(['uninstall', '--kit', kit, '--records', 'delete'], { env: { CLAUDE_CONFIG_DIR: cfg, SUBAGENT_RECORDS_DIR: moved } }));
+    assert.equal(r.records, `deleted: ${path.join(cfg, 'subagent-system', 'records')}`);
+    assert.ok(r.notes.some((n) => n.includes(moved)), '옮긴 폴더를 남긴다는 알림');
+    assert.equal(exists(moved, 'subagent-usage.tsv'), true);
   });
 
   it('--records delete는 기록을 지우고 경로를 주면 거기로 옮기며, 이미 있는 경로면 오류로 멈춘다', () => {
@@ -1689,7 +1717,7 @@ describe('kit-setup.js 개인용 회고 쓰기 허용 훅', { skip: missingFiles
     assert.equal(ask(cfg, { agent_id: 'a1', tool_name: 'Edit', tool_input: { file_path: path.join(cfg, 'rules/kit-a.md'), new_string: 'hooks: 규칙 문장' } }), 'allow');
   });
 
-  // 까닭: YAML은 들여쓴 맵, ? 키, 따옴표 키, 병합 키, 탭도 키로 읽어 키 이름만 세면 권한 키가 빠져나갔다(20회차).
+  // 까닭: YAML은 들여쓴 맵, ? 키, 따옴표 키, 병합 키, 탭도 키로 읽어 키 이름만 세면 권한 키가 빠져나갔다.
   it('머리 줄이 정해 둔 모양(0열 이름: 값, 블록 값 내용, 키처럼 보이지 않는 이어지는 줄)이 아니면 넘긴다', () => {
     const cfg = sandbox();
     const w = (rel, content) => ask(cfg, { agent_id: 'a1', tool_name: 'Write', tool_input: { file_path: path.join(cfg, rel), content } });
@@ -1709,7 +1737,7 @@ describe('kit-setup.js 개인용 회고 쓰기 허용 훅', { skip: missingFiles
     assert.equal(w('agents/x.md', '---\nname: a\ndescription: 긴 설명\n  이어지는 줄\n---\n본문\n'), 'allow');
   });
 
-  // 까닭: 머리를 못 읽으면 키가 없다고 보고 열던 구멍이다(19회차). BOM이나 앞 공백, 닫는 구분선 없음은 머리를 읽지 못하는 쪽이라 넘긴다.
+  // 까닭: 머리를 못 읽으면 키가 없다고 보고 열던 구멍이다. BOM이나 앞 공백, 닫는 구분선 없음은 머리를 읽지 못하는 쪽이라 넘긴다.
   it('BOM이나 앞 공백으로 시작하거나 닫는 구분선이 없는 머리도 읽어 권한, 훅 키가 있으면 넘기고, 머리가 없는 문서와 BOM 뒤 열 키만 있는 머리는 허용한다', () => {
     const cfg = sandbox();
     const w = (rel, content) => ask(cfg, { agent_id: 'a1', tool_name: 'Write', tool_input: { file_path: path.join(cfg, rel), content } });

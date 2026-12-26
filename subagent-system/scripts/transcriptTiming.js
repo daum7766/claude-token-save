@@ -59,13 +59,25 @@ export function fileHasLine(file, pattern, chunkBytes = CHUNK_BYTES) {
   return false;
 }
 
+// REPL로 도는 세션은 셸 명령이 code 안에 있어 앞부분만 남긴다. 자른 글을 새 문자열로 옮겨 담아야 긴 원문이 메모리에 남지 않는다.
+const CODE_HEAD = 200;
+const headOf = (code) => (typeof code === 'string' ? Buffer.from(code.slice(0, CODE_HEAD)).toString() : undefined);
+
+// REPL 결과가 알린 스크립트 번호와 Poll 결과가 알린 끝난 스크립트 번호. 둘을 짝지어야 스크립트 여럿이 함께 돌 때 무엇을 기다렸는지 안다.
+const EVAL_NO = /^\(dispatched #(\d+)\)|<event [^>]*kind="repl-eval"[^>]*eval="(\d+)"/;
+function evalNoOf(content) {
+  const text = typeof content === 'string' ? content : Array.isArray(content) ? content.find((b) => b?.type === 'text')?.text : '';
+  const m = EVAL_NO.exec(String(text ?? '').slice(0, 2000));
+  return m ? Number(m[1] ?? m[2]) : undefined;
+}
+
 // 시간 계산과 절차 찾기에 쓰는 필드만 남긴다. 도구 결과 본문과 긴 입력을 들고 있으면 GB 단위 기록이 메모리에 안 들어간다.
 export function slimRow(d) {
   const c = d.message?.content;
   const content = Array.isArray(c)
     ? c.flatMap((x) => {
-        if (x?.type === 'tool_use') return [{ type: 'tool_use', id: x.id, name: x.name, input: { command: x.input?.command, description: x.input?.description, file_path: x.input?.file_path } }];
-        if (x?.type === 'tool_result') return [{ type: 'tool_result', tool_use_id: x.tool_use_id }];
+        if (x?.type === 'tool_use') return [{ type: 'tool_use', id: x.id, name: x.name, input: { command: x.input?.command, description: x.input?.description, file_path: x.input?.file_path, code: headOf(x.input?.code) } }];
+        if (x?.type === 'tool_result') return [{ type: 'tool_result', tool_use_id: x.tool_use_id, evalNo: evalNoOf(x.content) }];
         return [];
       })
     : '';
@@ -79,7 +91,8 @@ export function slimRow(d) {
     toolUseResult: typeof agentId === 'string' ? { agentId } : undefined,
     // Claude Code 자체 승인 창에 사용자가 답한 도구 결과 줄(user_temporary, user_permanent, user_reject, user_abort)
     isUserAnswered: String(d.permissionDecision?.source ?? '').startsWith('user_') || undefined,
-    message: { id: d.message?.id, content },
+    isCompactSummary: d.isCompactSummary || undefined,
+    message: { id: d.message?.id, model: d.message?.model, content },
   };
 }
 
@@ -146,6 +159,13 @@ export function bashKey(cmd) {
   return first;
 }
 
+// 긴 호출 목록에 찍을 글. REPL은 코드 앞부분, Poll은 기다린 스크립트의 코드다(기다린 시간이 Poll 쪽에 찍혀, 이름만으로는 무엇이 오래 걸렸는지 알 수 없다).
+function callText(u) {
+  if (u.name === 'Bash') return u.input.command || '';
+  const what = [u.input.file_path || u.input.description, u.input.code].filter(Boolean).join('\n');
+  return `${u.name}${u.name === 'Poll' && what ? '(기다린 스크립트)' : ''} ${what}`.trim();
+}
+
 // 도구 호출 하나의 기다림 신호. PreToolUse 훅이 사용자 확인(ask)을 띄운 시각이 있으면 그 시각부터 결과까지가 기다림이다.
 export function analyzeTranscript(file) {
   const asks = new Map();
@@ -160,9 +180,14 @@ export function analyzeTranscript(file) {
     }
   }
   if (rows.length === 0) return null;
-  const t0 = ts(rows[0].timestamp);
+  // Workflow로 띄운 에이전트는 첫 사용자 줄이 앞 단계를 기다리기 전에 찍혀, 첫 응답 바로 앞의 지시부터 잰다. 구간만 떼어 재면 앞줄이 도구 결과일 수 있고, 그 도구가 돈 시간은 빼지 않는다.
+  const lead = rows.slice(0, Math.max(1, rows.findIndex((r) => r.type === 'assistant')));
+  const hasResult = lead.some((r) => Array.isArray(r.message.content) && r.message.content.some((x) => x.type === 'tool_result'));
+  const t0 = ts((hasResult ? lead[0] : lead.at(-1)).timestamp);
   const t1 = ts(rows.at(-1).timestamp);
   let lastUser = t0;
+  let lastCode;
+  const codes = new Map();
   const turns = new Map();
   const uses = new Map();
   for (const r of rows) {
@@ -175,6 +200,9 @@ export function analyzeTranscript(file) {
           if (x.type === 'tool_result' && uses.has(x.tool_use_id) && uses.get(x.tool_use_id).end === undefined) {
             uses.get(x.tool_use_id).end = t;
             if (r.isUserAnswered) uses.get(x.tool_use_id).isUserAnswered = true;
+            const u = uses.get(x.tool_use_id);
+            if (u.name === 'REPL' && x.evalNo !== undefined) codes.set(x.evalNo, u.input.code);
+            if (u.name === 'Poll' && codes.has(x.evalNo)) u.input = { code: codes.get(x.evalNo) };
           }
         }
       }
@@ -182,7 +210,13 @@ export function analyzeTranscript(file) {
       const mid = r.message.id || r.uuid;
       if (!turns.has(mid)) turns.set(mid, [lastUser, t]);
       turns.get(mid)[1] = t;
-      if (Array.isArray(c)) for (const x of c) if (x.type === 'tool_use') uses.set(x.id, { id: x.id, name: x.name, start: t, input: x.input || {} });
+      if (Array.isArray(c)) {
+        for (const x of c) {
+          if (x.type !== 'tool_use') continue;
+          if (x.name === 'REPL') lastCode = x.input.code;
+          uses.set(x.id, { id: x.id, name: x.name, start: t, input: x.name === 'Poll' ? { code: lastCode } : x.input || {} });
+        }
+      }
     }
   }
   const ev = [...uses.values()].filter((u) => u.end !== undefined);
@@ -246,7 +280,9 @@ export function analyzeTranscript(file) {
     end: Math.round(u.end * 1000),
     sec: u.toolEnd - u.start,
     wait: u.end - u.toolEnd,
-    cmd: u.name === 'Bash' ? u.input.command || '' : `${u.name} ${u.input.file_path || u.input.description || ''}`.trim(),
+    cmd: callText(u),
   }));
-  return { total, model, tool, other: Math.max(0, total - model - tool - userWait), userWait, testTime, bash, bashSample, tests, longTurns: perTurn.filter((x) => x > 60).length, calls };
+  const models = [...new Set(rows.map((r) => r.message.model).filter((m) => m && m !== '<synthetic>'))];
+  const compacts = rows.filter((r) => r.isCompactSummary).length;
+  return { total, model, tool, other: Math.max(0, total - model - tool - userWait), userWait, testTime, bash, bashSample, tests, longTurns: perTurn.filter((x) => x > 60).length, calls, models, compacts };
 }

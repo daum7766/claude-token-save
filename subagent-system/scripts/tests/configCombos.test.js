@@ -276,7 +276,7 @@ describe('순서가 있는 설정 경로', { skip: SKIP_NOT_KIT }, () => {
 // 명령 순서가 만드는 조합 표: (처음 profile, 선택 훅 commit-msg 설치 여부, set-profile 대상, --config-unset으로 지운 키)마다
 // install -> set-profile -> --config-unset 뒤와 update 뒤에 보호 장치의 실제 효과가 원칙과 APPLY_GUIDE 「개인용과 회사용」 표와 같은지 본다.
 // 원칙: 권한과 보호 스위치(retroWriteAllow, commitCheck와 이 둘이 거는 훅)는 키트의 어떤 명령도 느슨한 쪽으로 바꾸지 않고(조이는 쪽, 곧 회사용으로 갈 때 retroWriteAllow를 끄고 훅을 빼는 것은 명령이 함), 키가 없으면 안전한 쪽(retroMode ask, retroWriteAllow 허용 안 함, commitCheck 검사)으로 본다.
-// 까닭: 조합마다 따로 막으면 조합 막음이 회차마다 새로 나왔다(11회차 막음 3, 4). 실제 효과는 훅 실행 결과(쓰기 허용 판정, 커밋이 막히는지), settings.json의 훅 등록, --status 첫 줄로 잰다.
+// 까닭: 조합마다 따로 막으면 조합 막음이 되풀이해 새로 나왔다. 실제 효과는 훅 실행 결과(쓰기 허용 판정, 커밋이 막히는지), settings.json의 훅 등록, --status 첫 줄로 잰다.
 const DEF = {
   personal: { retroMode: 'auto', retroWriteAllow: true, commitCheck: 'block' },
   company: { retroMode: 'ask', retroWriteAllow: false, commitCheck: 'off' },
@@ -402,7 +402,7 @@ describe('명령 순서 조합 표', { skip: SKIP_NOT_KIT }, () => {
 
 // 끊긴 처음 설치(VERSION이 없음)를 다른 profile로 다시 돌리는 네 조합: (처음 profile, 다시 고른 profile).
 // 같은 원칙이다. 조이는 쪽(회사용으로 갈 때 쓰기 허용 끄기와 훅 등록 빼기, retroMode ask)은 install이 하고 notes로 알리며, 느슨한 쪽(개인용으로 갈 때)은 두고 알린다.
-// 까닭: 12회차에 personal로 깐 뒤 VERSION을 지우고 company로 다시 돌리면 회사용에 쓰기 허용과 자동 회고가 소리 없이 남았다.
+// 까닭: personal로 깐 뒤 VERSION을 지우고 company로 다시 돌리면 회사용에 쓰기 허용과 자동 회고가 소리 없이 남았다.
 describe('끊긴 처음 설치를 다른 profile로 다시 돌린 조합', { skip: SKIP_NOT_KIT }, () => {
   const COMBOS = [
     { first: 'personal', again: 'personal', want: { retroMode: 'auto', retroWriteAllow: true, commitCheck: 'block' }, hook: true, noted: [] },

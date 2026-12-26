@@ -84,6 +84,39 @@ describe('analyzeTranscript', () => {
     assert.equal(a.userWait, 0);
     assert.equal(a.calls[0].label, '긴 일');
   });
+
+  it('Workflow 에이전트의 첫 줄이 앞 단계를 기다리기 전에 찍혔으면 첫 응답 바로 앞의 지시부터 잰다', () => {
+    const file = write([start, { ...start, timestamp: at(300) }, useRow(310, 't1', 'Bash', { command: 'ls' }), resultRow(320, 't1')]);
+    const a = analyzeTranscript(file);
+    assert.equal(a.total, 20);
+    assert.equal(a.model, 10);
+  });
+
+  it('REPL 호출은 설명과 코드 앞부분을, Poll은 바로 앞에 보낸 스크립트의 코드를 명령으로 남긴다', () => {
+    const code = `await $\`npm test\`; ${'x'.repeat(500)}`;
+    const file = write([start, useRow(10, 't1', 'REPL', { code, description: 'Run tests' }), resultRow(11, 't1'), useRow(12, 't2', 'Poll', {}), resultRow(80, 't2')]);
+    const [repl, poll] = analyzeTranscript(file).calls;
+    assert.equal(repl.cmd, `REPL Run tests\n${code.slice(0, 200)}`);
+    assert.equal(poll.cmd, `Poll(기다린 스크립트) ${code.slice(0, 200)}`);
+  });
+
+  it('스크립트 둘이 함께 돌면 Poll에는 마지막에 보낸 것이 아니라 결과가 알린 번호의 코드를 붙인다', () => {
+    const say = (sec, id, content) => ({ type: 'user', timestamp: at(sec), message: { content: [{ type: 'tool_result', tool_use_id: id, content }] } });
+    const file = write([start, useRow(10, 't1', 'REPL', { code: 'slow()' }), useRow(10, 't2', 'REPL', { code: 'fast()' }), say(11, 't1', '(dispatched #7)'), say(11, 't2', [{ type: 'text', text: '(dispatched #8)' }]), useRow(12, 't3', 'Poll', {}), say(90, 't3', '<event nonce="x" kind="repl-eval" at="t" eval="7" ms="1" status="settled">')]);
+    assert.equal(analyzeTranscript(file).calls.find((c) => c.name === 'Poll').cmd, 'Poll(기다린 스크립트) slow()');
+  });
+
+  it('구간만 떼어 재서 앞줄이 도구 결과면 그 도구가 돈 시간을 빼지 않는다', () => {
+    const a = analyzeTranscript(write([resultRow(3, 't1'), resultRow(303, 't2'), useRow(310, 't3', 'Bash', { command: 'ls' }), resultRow(330, 't3')]));
+    assert.equal(a.total, 327);
+  });
+
+  it('실제로 돈 모델과 대화 압축 횟수를 센다', () => {
+    const say = (sec, model) => ({ type: 'assistant', timestamp: at(sec), uuid: `s${sec}`, message: { id: `s${sec}`, model, content: [{ type: 'text', text: 'x' }] } });
+    const a = analyzeTranscript(write([start, say(1, '<synthetic>'), say(2, 'claude-opus-4-8'), { ...start, timestamp: at(3), isCompactSummary: true }, say(4, 'claude-opus-4-8')]));
+    assert.deepEqual(a.models, ['claude-opus-4-8']);
+    assert.equal(a.compacts, 1);
+  });
 });
 
 describe('jsonlRows', () => {

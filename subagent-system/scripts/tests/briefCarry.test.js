@@ -39,7 +39,7 @@ describe('brief-check 옮겨 온 것 검사', () => {
   });
 
   it('선언 줄에 규칙 문서 경로:줄이 있으면 통과한다', () => {
-    assert.equal(send(LESSON + '옮겨 온 것: 늘리지 않기는 docs/UI_REVIEW.md:176, 끝선 맞춤은 그 화면의 선택(참고)\n'), null);
+    assert.equal(send(LESSON + '옮겨 온 것: 늘리지 않기는 docs/rules.md:10, 끝선 맞춤은 그 화면의 선택(참고)\n'), null);
   });
 
   it('선언 줄에 판정 파일 경로만 있으면 받지 않는다', () => {
@@ -47,7 +47,7 @@ describe('brief-check 옮겨 온 것 검사', () => {
   });
 
   it('선언 아래 목록에 출처가 있어도 받는다', () => {
-    assert.equal(send(LESSON + '옮겨 온 것:\n- 강조 하나: docs/UI_REVIEW.md:21\n'), null);
+    assert.equal(send(LESSON + '옮겨 온 것:\n- 강조 하나: docs/rules.md:20\n'), null);
   });
 
   it('옮긴 것이 없다는 선언은 까닭이 있어야 받는다', () => {
@@ -84,7 +84,7 @@ describe('brief-check 옮겨 온 것 검사', () => {
 
   it('같은지 보라는 확인 항목과 같은 줄에 경로:줄을 단 줄은 보지 않는다', () => {
     assert.equal(send('나가기 단추가 들어가기 화면과 같은 자리, 모양, 이름인지 본다.\n'), null);
-    assert.equal(send('`bone()` 도우미(build_cat.py:269)와 같은 모양이라 그대로 가져다 쓴다.\n'), null);
+    assert.equal(send('`format()` 도우미(sample.py:10)와 같은 모양이라 그대로 가져다 쓴다.\n'), null);
     assert.equal(send('터치 흉내와 같은 창 크기에서도 잰다.\n'), null);
   });
 

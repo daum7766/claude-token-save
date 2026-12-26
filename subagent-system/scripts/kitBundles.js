@@ -5,9 +5,10 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 
 // 정의에 이름만 올려 두고 아직 만들지 않은 파일(설치 키). 아직 없으면 warn, 이 목록 밖의 정의 파일이 없으면 error다.
-// 새 파일을 정의에 올리면서 아직 만들지 않았을 때 이 목록에 더하고, 만든 단위가 끝나면 목록에서 뺀다. 마지막 단위(U5)가 비웠다.
+// 새 파일을 정의에 올리면서 아직 만들지 않았을 때 이 목록에 더하고, 만든 단위가 끝나면 목록에서 뺀다.
 export const NEW_FILES = [];
 
 // 원본에서 「설치 대상」으로 훑는 자리. 여기 든 파일은 모두 조각 하나에 배정돼야 한다.
@@ -114,6 +115,9 @@ function expandKeys(source, patterns, mapSrc) {
   }
   return [...out].sort();
 }
+
+// 공개판의 bundles/omitted.json이 뺀 묶음의 파일을 적는 꼴. 경로 그대로 적으면 싣지 않은 묶음이 무엇을 하는지 파일 이름으로 드러난다.
+export const omittedKey = (key) => createHash('sha256').update(key).digest('hex').slice(0, 16);
 
 // 조각이 가진 설치 키(글롭을 푼 것, 늘 빼는 백업과 점 파일 제외). 이미 없는 파일은 빠진다.
 export function expandFiles(part) {

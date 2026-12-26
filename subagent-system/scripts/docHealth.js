@@ -17,6 +17,13 @@ const RECORD_DIR = /(?:^|\/)(?:archive|records|_temp|fixtures)\//;
 const WORK_DIR = /(?:^|\/)plan\/work\//;
 const CHANGELOG = /(?:^|\/)(?:CHANGES|CHANGELOG)[^/]*\.md$/i;
 const PROPOSALS = /(?:^|\/)PROPOSALS[^/]*\.md$/;
+// 도구가 돌며 만드는 캐시와 임시 출력 폴더. 문서가 이 폴더를 설명하는 줄은 git 밖을 가리키는 것이 맞다.
+// logs는 실행이 쓰는 상태 파일 자리, plugins는 설치된 플러그인 자리다.
+const GENERATED_DIR = new Set(['.cache', '.temp', '.tmp', '_temp', 'node_modules', '.next', '.turbo', '.parcel-cache', 'logs', 'plugins']);
+// 내려받은 사람마다 따로 두는 것이 정해진 파일 이름. git 밖이 맞다.
+const LOCAL_ONLY = /(?:^|\/)(?:[^/]+\.local\.[a-z]+|\.env(?:\.[\w-]+)?)$/;
+// 결정 문서 표지는 그 줄에 표지만 있을 때만 받는다. 본문이 표지를 말한 줄(변경 기록, 시험 시나리오)까지 결정 문서로 읽었다.
+const DECISION_MARK = /^\s*<!--\s*decision-doc\s*-->\s*$/m;
 const TEXT_EXT = /\.(?:md|js|cjs|mjs|json|tsv|sh|ts|tsx|yml|yaml|toml|css|html)$/;
 
 const git = (repo, args) => spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
@@ -55,7 +62,14 @@ export function undecidedState(text) {
   const sec = sections(text).find((s) => /아직\s*안\s*정한\s*것/.test(s.title));
   if (!sec) return { found: false, empty: null, lines: 0 };
   const real = lines(sec.text).map((l) => l.trim()).filter((l) => l && !/^[-*]?\s*(?:없음|없다)\.?$/.test(l) && !/^<!--.*-->$/.test(l) && !/^\|[\s:|-]+\|$/.test(l));
-  return { found: true, empty: real.length === 0, lines: real.length };
+  return { found: true, empty: real.length === 0, lines: real.length, items: real };
+}
+
+// 미정 줄의 이름: 줄 머리 기호를 떼고 첫 괄호나 쌍점 앞까지.
+const undecidedTitle = (line) => line.replace(/^[-*|\s]+/, '').split(/[(:：|]/)[0].trim();
+// 작업 기록이 그 이름을 적은 미정 줄만 그 기록의 미정이다(결정 문서 전체의 미정을 가리킨 기록마다 씌우지 않는다).
+export function relatedUndecided(state, workText) {
+  return (state.items ?? []).filter((l) => { const t = undecidedTitle(l); return t.length >= 2 && workText.includes(t); });
 }
 
 // 문서 속 경로 낱말. 백틱 안은 통째로, 그 밖은 `/`로 이은 낱말만 본다.
@@ -63,7 +77,8 @@ const TOKEN = /(?:~\/|\.{1,2}\/|\/)?[A-Za-z0-9_.@가-힣-]+(?:\/[A-Za-z0-9_.@가
 export function pathTokens(line) {
   const out = new Set();
   for (const m of line.matchAll(/`([^`\n]+)`/g)) {
-    const t = cleanToken(m[1]);
+    // 「파일::시험이름」은 시험 참조라 파일 부분만 경로로 본다(이름은 testRefs가 따로 본다).
+    const t = cleanToken(m[1].includes('::') ? m[1].split('::')[0] : m[1]);
     if (t) out.add(t);
   }
   const bare = line.replace(/`[^`\n]*`/g, ' ').replace(/https?:\/\/\S+/g, ' ');
@@ -73,14 +88,16 @@ export function pathTokens(line) {
   }
   return [...out];
 }
-function cleanToken(raw) {
+export function cleanToken(raw) {
   let t = raw.trim().replace(/[#:]\d*[\w-]*$/, (s) => (/^[#:]/.test(s) ? '' : s)).replace(/[.,;)\]]+$/, '');
   t = t.replace(/#.*$/, '');
   if (!t || /[\s*<>{}$|"'=()[\]\\]/.test(t) || /^https?:|^[a-z]+:\/\//i.test(t) || t.includes('...') || t.includes('…')) return null;
-  // 「github.com/이름」, 「x.com/이름/status/번호」처럼 앞의 https://를 뗀 웹 주소는 파일 경로가 아니다. git이 무시하는 경로로 읽혀 「정본이 git 밖을 가리킴」의 다섯에 하나가 이 꼴이었다(11-08).
+  // 「github.com/이름」, 「x.com/이름/status/번호」처럼 앞의 https://를 뗀 웹 주소는 파일 경로가 아니다. git이 무시하는 경로로 읽혀 「정본이 git 밖을 가리킴」의 다섯에 하나가 이 꼴이었다.
   if (/^(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|dev|ai|co|kr|jp|me|app|so|gg|tv)\//i.test(t)) return null;
   if (!/\//.test(t) && !(/^[\w.-]+$/.test(t) && TEXT_EXT.test(t) && /\.(?:md|json|tsv)$/.test(t))) return null;
   if (/^\d+\/\d+/.test(t) || /^[.]+$/.test(t)) return null;
+  // NNNN, XXXX, YYYY 같은 자리표시자를 쓴 것은 이름 꼴의 예시라 실제 경로가 아니다(한 프로젝트의 끊긴 경로 셋 가운데 둘이 이 꼴).
+  if (/(?:^|[/_.-])(?:N{3,}|X{3,}|Y{4})(?=[/_.-]|$)/.test(t)) return null;
   // 단위나 선택지처럼 보이는 낱말(a/b, 있음/없음)은 확장자가 없는 한 두 마디짜리 짧은 낱말을 뺀다.
   if (!TEXT_EXT.test(t) && !t.endsWith('/') && t.split('/').length === 2 && !/^(?:~|\.|docs|src|scripts|rules|hooks|skills|agents|tests?)/.test(t)) return null;
   return t;
@@ -88,10 +105,33 @@ function cleanToken(raw) {
 
 function listFiles(repo) {
   const all = gitOut(repo, ['ls-files', '-co', '--exclude-standard', '-z']).split('\0').filter(Boolean);
-  return all.filter((f) => !SKIP_DIR.test(f));
+  // 지우고 아직 커밋하지 않은 파일은 git 목록에 남아, 지운 진행 기록이 다 쓴 기록 후보로 다시 올랐다.
+  return all.filter((f) => !SKIP_DIR.test(f) && fs.existsSync(path.join(repo, f)));
 }
 
-const isWorkName = (rel, text) => WORK_DIR.test(rel) || /progress/i.test(path.basename(rel)) || /끝나면\s*(?:지운다|지움)/.test(head(text, 6));
+// 프로젝트 설정(.claude/work-docs.json)의 작업 문서 폴더. 이 폴더 바로 아래에서 work-doc 표시가 있는 문서도 작업 기록이다.
+function configuredWorkDir(repo) {
+  try {
+    const d = JSON.parse(read(path.join(repo, '.claude', 'work-docs.json'))).workDir;
+    return typeof d === 'string' && d ? d.replace(/^\.\//, '').replace(/\/$/, '') : null;
+  } catch { return null; }
+}
+// 「기다림:」 줄은 그 줄에 아직 안 온 날짜가 있으면 멈춤으로 세지 않고, 날짜가 없거나 지났으면 WAIT_DAYS가 지나도록 안 바뀐 기록을 멈춤으로 센다.
+// 기다림만 적고 갱신하지 않은 기록이 영영 0으로 셈되었다.
+const WAIT_DAYS = 7;
+export function waitingState(text, now = Date.now()) {
+  const ls = lines(text).filter((l) => /기다림(?:\*\*)?\s*[:：]/.test(l));
+  if (!ls.length) return false;
+  const today = new Date(now).toISOString().slice(0, 10);
+  const year = Number(today.slice(0, 4));
+  const month = Number(today.slice(5, 7));
+  // 연도 없는 날짜가 지금 달보다 여섯 달 넘게 앞이면 내년으로 읽는다(12월에 적은 1-5).
+  const yearOf = (m) => m[1] ?? String(Number(m[2]) < month - 6 ? year + 1 : year);
+  const future = ls.some((l) => [...l.matchAll(/(?<!\d)(?:(20\d{2})-)?(\d{1,2})-(\d{1,2})(?!\d)/g)].some((m) => { const d = `${yearOf(m)}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`; return d >= today; }));
+  return future ? 'dated' : 'open';
+}
+const WORK_MARK = /^\s*<!--\s*work-doc\s*-->\s*$/m;
+const isWorkName = (rel, text, workDir) => WORK_DIR.test(rel) || (!!workDir && rel.startsWith(workDir + '/') && WORK_MARK.test(text)) || /progress/i.test(path.basename(rel)) || /끝나면\s*(?:지운다|지움)/.test(head(text, 6));
 
 function ageOf(repo, rel, now) {
   const t = Number(gitOut(repo, ['log', '-1', '--format=%ct', '--', rel]).trim());
@@ -149,6 +189,8 @@ function resolveDocRef(repo, fromRel, token, bases) {
 // 문서 경로 바로 뒤 「절」이 그 문서에 없으면 끊긴 절 참조다. 키트가 절을 옮기거나 이름을 바꾸면 사용자 문서가 없는 절을 가리킨 채 남았다.
 // 폴더가 든 경로만 본다(「사용자 CLAUDE.md」처럼 이름만 적은 것은 어느 문서인지 모른다). 절 이름이 머리줄 말고 목록이나 표 칸에 있는 문서도 있어, 그 글이 문서 어디에도 없을 때만 센다.
 const docTextCache = new Map();
+// 아직 없는 계획 파일 표시: 「`경로`(만들 파일)」, 「`경로`(만들 파일, 설명)」, 「`경로`는 만들 파일」.
+const PLANNED_FILE = /\(만들 파일|[은는이가] 만들 파일|[을를] 만든다|새 (?:파일|폴더)[은는]/;
 function missingSections(repo, fromRel, token, line) {
   const esc = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const refs = [...line.matchAll(new RegExp(`${esc}\`?(?:의)?[ \t]*「([^」\n]+)」`, 'g'))].map((m) => m[1].trim());
@@ -162,8 +204,50 @@ function missingSections(repo, fromRel, token, line) {
   }
   const text = docTextCache.get(target);
   if (!text) return [];
-  return refs.filter((r) => !text.includes(r.replace(/^#+\s*/, '')));
+  // 「…」로 줄인 절 이름은 줄임표 앞뒤 조각이 모두 있으면 있는 것으로 본다.
+  return refs.filter((r) => !r.replace(/^#+\s*/, '').split(/…|\.{3}/).map((s) => s.trim()).filter(Boolean).every((s) => text.includes(s)));
 }
+
+// 시험 참조 「파일::시험이름」의 이름이 그 파일에 없으면 끊긴 참조다. 파일이 없으면 경로 셈이 맡는다.
+export function testRefs(repo, fromRel, line) {
+  const out = [];
+  for (const m of line.matchAll(/`([^`\s]+\.[A-Za-z]{1,5})::([^`\n]+)`/g)) {
+    const target = resolveDocRef(repo, fromRel, m[1]);
+    if (!target) continue;
+    const name = m[2].split('::').pop().replace(/\[.*$/, '').trim();
+    if (!name) continue;
+    if (!docTextCache.has(target)) docTextCache.set(target, read(target));
+    if (!docTextCache.get(target).includes(name)) out.push(`${m[1]}::${name}`);
+  }
+  return out;
+}
+
+// 저장소에 없는 경로라도 코드가 그 이름을 문자열로 만들어 쓰면 실행이나 설치 때 생기는 자리다.
+// 경로의 마디를 저장소 위에서 차례로 따라가 처음 없는 마디가 코드에 따옴표로 통째로 나오는지 본다(import의 './이름'은 따옴표 바로 뒤가 아니라 세지 않는다).
+const codeBlobCache = new Map();
+export function producedByCode(repo, token, base = repo) {
+  if (!codeBlobCache.has(repo)) {
+    const code = listFiles(repo).filter((f) => /\.(?:[cm]?js|tsx?|jsx|py|sh)$/.test(f) && !/(?:^|\/)tests?\/|\.test\./.test(f));
+    codeBlobCache.set(repo, code.map((f) => { try { return fs.statSync(path.join(repo, f)).size < 2e6 ? read(path.join(repo, f)) : ''; } catch { return ''; } }).join('\n'));
+  }
+  const blob = codeBlobCache.get(repo);
+  // ~/ 경로는 홈에서, 절대 경로는 뿌리에서 따라간다. 그러지 않으면 첫 마디 「~」를 코드의 '~' 글자로 잘못 맞춘다.
+  const home = token.startsWith('~/');
+  const abs = token.startsWith('/');
+  const segs = token.replace(/^~\//, '').replace(/^\.\//, '').replace(/^\//, '').replace(/\/$/, '').split('/');
+  let dir = home ? os.homedir() : abs ? '/' : base;
+  for (const s of segs) {
+    const next = path.join(dir, s);
+    if (fs.existsSync(next)) { dir = next; continue; }
+    const esc = s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`['"\`]${esc}['"\`]`).test(blob) || (/\./.test(s) && new RegExp(`/${esc}['"\`]`).test(blob));
+  }
+  return false;
+}
+// 「있으면」, 「없으면」으로 있는지를 묻는 줄의 경로는 없을 수 있는 자리다.
+const conditional = (line, token) => { const i = line.indexOf(token); return i >= 0 && /^(?:(?![.。](?:\s|$)).)*?(?:있으면|없으면|있는지|있을 때)/.test(line.slice(i + token.length)); };
+// 실행이 남기는 기록 자리(records 폴더, .log)는 원본에 없는 것이 정상이다.
+const runtimeRecord = (t) => /(?:^|\/)records\//.test(t) || /\.log$/.test(t);
 
 // 후보의 경로를 정본이 가리키는 줄 수. 저장소 기준 경로, docs/를 뗀 경로, ~ 경로, 절대 경로를 모두 같은 경로로 본다.
 function countRefs(repo, rel, canon) {
@@ -172,10 +256,12 @@ function countRefs(repo, rel, canon) {
   const needles = [...forms].map(trim).filter((s) => s.split('/').length >= 2 || s === rel);
   let n = 0;
   const where = [];
+  const noExt = '/' + rel.replace(/\.md$/, '');
+  const wiki = (l) => [...l.matchAll(/\[\[([^\]|#]+)/g)].some((m) => noExt.endsWith('/' + m[1].trim().replace(/^\.?\/+/, '').replace(/\.md$/, '')));
   for (const c of canon) {
     if (c.rel === rel) continue;
     for (const l of c.lines) {
-      if (needles.some((f) => l.includes(f))) { n++; if (where.length < 3) where.push(c.rel); }
+      if (needles.some((f) => l.includes(f)) || (l.includes('[[') && wiki(l))) { n++; if (where.length < 3) where.push(c.rel); }
     }
   }
   return { count: n, where: [...new Set(where)] };
@@ -235,10 +321,11 @@ export function analyzeRepo(repo, { days = 3, now = Date.now(), projectsRoot = '
   const texts = new Map(files.map((f) => [f, read(path.join(repo, f))]));
   const work = [];
   const canonical = [];
+  const workDir = configuredWorkDir(repo);
   for (const f of files) {
     const text = texts.get(f);
     if (RECORD_DIR.test(f) && !WORK_DIR.test(f)) continue;
-    if (isWorkName(f, text)) work.push(f);
+    if (isWorkName(f, text, workDir)) work.push(f);
     else if (!CHANGELOG.test(f)) canonical.push({ rel: f, lines: lines(text), text });
   }
 
@@ -247,6 +334,7 @@ export function analyzeRepo(repo, { days = 3, now = Date.now(), projectsRoot = '
   const stalled = [];
   const workItems = [];
   const decisionDocs = (text, f) => {
+    let seen = null;
     for (const t of pathTokens(text)) {
       if (!/\.md$/.test(t)) continue;
       const p = resolveDocRef(repo, f, t);
@@ -254,11 +342,14 @@ export function analyzeRepo(repo, { days = 3, now = Date.now(), projectsRoot = '
       const rel = path.relative(repo, p);
       if (rel === f) continue;
       const st = undecidedState(texts.get(rel) ?? read(p));
-      if (st.found) return { rel, ...st };
+      if (!st.found) continue;
+      const mine = relatedUndecided(st, text);
+      if (mine.length) return { rel, ...st, empty: false, lines: mine.length };
+      seen ??= { rel, ...st, empty: true, unrelated: st.lines };
     }
-    return null;
+    return seen;
   };
-  // 열린 칸이 있는 작업 기록이 경로로 가리키는 다른 작업 기록. 다 쓴 것으로 정리하면 그 진행 기록의 가리킴이 끊긴다(판정 원문이 바퀴마다 견주는 자료인데 정본이 가리키는 줄만 세서 다 쓴 것으로 띄웠다, 바퀴 2~7 판정).
+  // 열린 칸이 있는 작업 기록이 경로로 가리키는 다른 작업 기록. 다 쓴 것으로 정리하면 그 진행 기록의 가리킴이 끊긴다(판정 원문이 바퀴마다 견주는 자료인데 정본이 가리키는 줄만 세서 다 쓴 것으로 띄웠다).
   const openPointers = new Map();
   for (const w of work) {
     if (!/^\s*[-*]\s*\[ \]/m.test(texts.get(w))) continue;
@@ -269,6 +360,13 @@ export function analyzeRepo(repo, { days = 3, now = Date.now(), projectsRoot = '
       if (rel !== w) openPointers.set(rel, [...(openPointers.get(rel) ?? []), w]);
     }
   }
+  // 코드 파일 주석이 기록 이름을 가리키는 줄 수. 기록을 지우면 그 주석이 끊긴다. 후보에만 한 번 읽는다.
+  let codeTexts = null;
+  const codeRefCount = (name) => {
+    codeTexts ??= listFiles(repo).filter((f) => TEXT_EXT.test(f) && !f.endsWith('.md')).map((f) => lines(read(path.join(repo, f))));
+    const re = new RegExp(`(?<![\\w-])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`);
+    return codeTexts.reduce((n, ls) => n + ls.filter((l) => re.test(l)).length, 0);
+  };
   for (const f of work) {
     const text = texts.get(f);
     const open = (text.match(/^\s*[-*]\s*\[ \]/gm) ?? []).length;
@@ -278,12 +376,13 @@ export function analyzeRepo(repo, { days = 3, now = Date.now(), projectsRoot = '
     const name = path.basename(f, '.md').replace(/-progress$/, '');
     const br = branchState(repo, name);
     const age = ageOf(repo, f, now);
-    const waiting = /기다림:/.test(text);
-    const item = { kind: '작업 기록', path: f, refs: refs.count, refFiles: refs.where, pointedByOpen: [...new Set(openPointers.get(f) ?? [])], session: marker, openBoxes: open, undecided: dec ? (dec.empty ? `${dec.rel} 비었음` : `${dec.rel} ${dec.lines}줄 남음`) : open === 0 ? '결정 문서 절 못 찾음' : '-', blockedByUndecided: !!dec && !dec.empty, branch: br, ageDays: ageDays(age.at, now), ageSource: age.source, waiting };
+    const waiting = waitingState(text, now);
+    const item = { kind: '작업 기록', path: f, refs: refs.count, refFiles: refs.where, pointedByOpen: [...new Set(openPointers.get(f) ?? [])], session: marker, openBoxes: open, undecided: dec ? (dec.empty ? `${dec.rel} ${dec.unrelated ? '이 기록과 걸린 줄 없음' : '비었음'}` : `${dec.rel} ${dec.lines}줄 남음`) : open === 0 ? '결정 문서 절 못 찾음' : '-', blockedByUndecided: !!dec && !dec.empty, branch: br, ageDays: ageDays(age.at, now), ageSource: age.source, waiting };
     workItems.push(item);
-    const ok = item.refs === 0 && marker.state !== '쓰는 중' && open === 0 && !item.blockedByUndecided && br.state !== '머지 안 됨' && item.pointedByOpen.length === 0;
-    if (ok) finished.push(item);
-    if (open > 0 && item.ageDays > days && !waiting) stalled.push(item);
+    const ok = !waiting && item.refs === 0 && marker.state !== '쓰는 중' && open === 0 && !item.blockedByUndecided && br.state !== '머지 안 됨' && item.pointedByOpen.length === 0;
+    if (ok) { item.codeRefs = codeRefCount(name); finished.push(item); }
+    // 열린 칸이 없어도 정본이 가리키거나 결정 문서에 미정 줄이 남아 다 쓴 기록 후보가 못 된 기록은 어느 목록에도 안 올라 끝난 채 쌓였다.
+    if (waiting !== 'dated' && item.ageDays > (waiting ? Math.max(days, WAIT_DAYS) : days) && marker.state !== '쓰는 중' && (open > 0 || !ok)) stalled.push({ ...item, why: open > 0 ? `열린 칸 ${open}` : [item.refs ? `정본이 가리킴 ${item.refs}` : '', item.blockedByUndecided ? `미정 ${item.undecided}` : '', item.pointedByOpen.length ? '열린 기록이 가리킴' : '', br.state === '머지 안 됨' ? '브랜치 머지 안 됨' : ''].filter(Boolean).join(', ') || '열린 칸 0' });
   }
   // git 밖 작업 폴더의 하위 폴더
   const tempRoot = path.join(repo, 'docs', '_temp');
@@ -302,7 +401,7 @@ export function analyzeRepo(repo, { days = 3, now = Date.now(), projectsRoot = '
 
   // 부푼 문서
   const bloated = [];
-  const bloatTargets = files.filter((f) => !work.includes(f) && !/(?:^|\/)worktrees\//.test(f) && (/<!--\s*decision-doc\s*-->/.test(texts.get(f)) || /decision|결정/i.test(path.basename(f)) || path.basename(f) === 'CLAUDE.md' || /(?:^|\/)rules\/[^/]+\.md$/.test(f)));
+  const bloatTargets = files.filter((f) => !work.includes(f) && !/(?:^|\/)worktrees\//.test(f) && !CHANGELOG.test(f) && (DECISION_MARK.test(texts.get(f)) || /decision|결정/i.test(path.basename(f)) || path.basename(f) === 'CLAUDE.md' || /(?:^|\/)rules\/[^/]+\.md$/.test(f)));
   for (const f of bloatTargets) {
     const text = texts.get(f);
     const bytes = Buffer.byteLength(text);
@@ -353,19 +452,38 @@ export function analyzeRepo(repo, { days = 3, now = Date.now(), projectsRoot = '
         const backticked = l.includes(`\`${t}`);
         // 확장자가 있는 백틱 경로 가운데 기준이 분명한 것(~/, 저장소 안 절대 경로, 저장소 맨 위 폴더로 시작하는 경로)만 끊김으로 본다.
         // 파일 이름만 적은 것과 기준 폴더를 모르는 상대 경로(스킬 폴더 기준의 scripts/ 등)는 맞는지 가를 수 없어 세지 않는다. 첫 실측에서 끊김의 2/3가 이 꼴의 오탐이었다.
-        if (!hit && backticked && /\.[A-Za-z]{1,5}$/.test(t) && rooted(t)) broken.push({ doc: c.rel, line: i + 1, ref: t });
+        // 같은 줄에 「(만들 파일)」처럼 아직 없는 계획 파일임을 밝힌 표시가 있으면 끊긴 것이 아니다(계획서가 만들 파일 경로를 적은 열한 곳을 회고가 매번 올렸다).
+        // 홈 아래 점 폴더(설정 폴더 밖)는 프로그램이 돌며 만드는 설정과 캐시 자리라 이 컴퓨터에 없어도 끊긴 것이 아니다.
+        const runtimeHome = t.startsWith('~/.') && !t.startsWith('~/.claude/');
+        if (!hit && backticked && /\.[A-Za-z]{1,5}$/.test(t) && rooted(t) && !runtimeHome && !PLANNED_FILE.test(l) && !runtimeRecord(t) && !conditional(l, t) && !producedByCode(repo, t, t.startsWith('~/') ? os.homedir() : repo)) broken.push({ doc: c.rel, line: i + 1, ref: t });
         if (hit && !bare && t.endsWith('.md')) for (const sec of missingSections(repo, c.rel, t, l)) broken.push({ doc: c.rel, line: i + 1, ref: `${t} 「${sec}」` });
         if (!t.endsWith('/') && t.includes('/')) {
           const abs = t.startsWith('~/') ? path.join(os.homedir(), t.slice(2)) : t;
-          const rels = path.isAbsolute(abs) ? (abs.startsWith(repo + '/') ? [path.relative(repo, abs)] : []) : [t, `docs/${t}`];
-          for (const r of rels) pending.push({ doc: c.rel, line: i + 1, ref: t, rel: r });
+          const bases = path.isAbsolute(abs) ? [] : ['', 'docs', path.dirname(c.rel)];
+          if (path.isAbsolute(abs)) { if (abs.startsWith(repo + '/')) pending.push({ doc: c.rel, line: i + 1, ref: t, rel: path.relative(repo, abs), base: '', head: path.relative(repo, abs).split('/')[0] }); }
+          else for (const b of bases) pending.push({ doc: c.rel, line: i + 1, ref: t, rel: path.join(b, t), base: b, head: t.replace(/^\.\//, '').split('/')[0], local: b !== '' && b !== 'docs' });
         }
       }
+      for (const ref of testRefs(repo, c.rel, l)) broken.push({ doc: c.rel, line: i + 1, ref });
     });
   }
   const ign = gitIgnored(repo, [...new Set(pending.map((p) => p.rel))]);
+  // git이 보지 않는 경로는 이 저장소에 있을 수 없는 파일이라 끊김이 아니다(위 「git 밖을 가리킴」으로만 센다).
+  const ignoredRefs = new Set(pending.filter((p) => !p.local && ign.has(p.rel)).map((p) => `${p.doc}\0${p.line}\0${p.ref}`));
+  for (let i = broken.length - 1; i >= 0; i--) if (ignoredRefs.has(`${broken[i].doc}\0${broken[i].line}\0${broken[i].ref}`)) broken.splice(i, 1);
+  // 「git 밖을 가리킴」은 가리킨 자리가 이 저장소 안에서 git이 안 보는 곳일 때만 센다. 문서 폴더 기준으로 git이 보는 파일이 있으면 아니고,
+  // 경로 첫 마디가 어느 기준 폴더에도 없으면 다른 기준(프로젝트, 스킬을 쓰는 폴더)의 경로이거나 경로가 아닌 글(A/B/C)이라 세지 않는다.
+  // 저장소 전체를 무시하고 몇 곳만 허용하는 설치본에서는 없는 경로가 모두 무시됨으로 나와, 이 둘을 안 거르면 헛것만 쌓인다.
+  const groups = new Map();
   for (const p of pending) {
-    if (ign.has(p.rel) && !outside.some((o) => o.doc === p.doc && o.line === p.line && o.ref === p.ref)) outside.push({ doc: p.doc, line: p.line, ref: p.ref });
+    const k = `${p.doc}\0${p.line}\0${p.ref}`;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(p);
+  }
+  const on = (rel) => fs.existsSync(path.join(repo, rel));
+  for (const ps of groups.values()) {
+    if (ps.some((p) => on(p.rel) && !ign.has(p.rel)) || ps[0].ref.startsWith('.git/') || LOCAL_ONLY.test(ps[0].ref) || ps[0].ref.split('/').some((seg) => GENERATED_DIR.has(seg))) continue;
+    if (ps.some((p) => ign.has(p.rel) && on(path.join(p.base, p.head)))) outside.push({ doc: ps[0].doc, line: ps[0].line, ref: ps[0].ref });
   }
 
   // 재기만 하는 지표
@@ -376,20 +494,25 @@ export function analyzeRepo(repo, { days = 3, now = Date.now(), projectsRoot = '
   return { repo, workItems, finished, stalled, bloated, broken, outside, backups, staleProps, metrics };
 }
 
+// 워크트리는 잠깐 쓰고 지우는 사본이라 그 경로의 지표는 견줄 기준이 못 된다.
+const WORKTREE_KEY = /\/worktrees\//;
+// 늘어난 지표는 fresh에도 넣어(again 표시) 부르는 쪽이 이번 값을 기록하게 한다. 처음 남긴 값과만 견주면 --record 없이는 점검마다 같은 건이 다시 잡혔다.
 export function compareMetrics(metrics, historyFile) {
   const rows = historyRows(historyFile).filter((c) => c[1] === '지표');
   const rose = [];
   const fresh = [];
   for (const [key, value] of Object.entries(metrics)) {
+    if (WORKTREE_KEY.test(key)) continue;
     const prev = rows.filter((c) => c[2] === key).at(-1);
     if (!prev) { fresh.push({ key, value }); continue; }
     const before = Number(prev[3]);
-    if (Number.isFinite(before) && value > before) rose.push({ key, before, value, since: prev[0] });
+    if (Number.isFinite(before) && value > before) { rose.push({ key, before, value, since: prev[0] }); fresh.push({ key, value, again: true }); }
   }
   return { rose, fresh };
 }
 
 export function appendHistory(historyFile, rows) {
+  rows = rows.filter((r) => !(r[1] === '지표' && WORKTREE_KEY.test(r[2])));
   if (!rows.length) return;
   fs.mkdirSync(path.dirname(historyFile), { recursive: true });
   const exists = fs.existsSync(historyFile) && read(historyFile).trim() !== '';
@@ -408,6 +531,46 @@ export function totalGate(total, prior, root) {
   if (total < p1.value || total < p2.value) return { ok: true, reason: `앞 두 회고(${p2.value}, ${p1.value}) 가운데 하나보다 줆` };
   if (root && root.trim()) return { ok: true, reason: '줄지 않았으나 공통 뿌리 문장이 있음' };
   return { ok: false, reason: `탐지 합계 ${total}가 앞 두 회고(${p2.value}, ${p1.value})보다 줄지 않았습니다. 낱건을 고치지 말고 공통 뿌리를 찾아 --root "<공통 뿌리 문장>"을 함께 주세요.` };
+}
+
+// 「규칙은」 줄이 규칙 자리 표시인지. 「규칙은」 뒤에 경로(슬래시가 든 낱말)나 백틱 안 파일 이름이 있을 때만 표시로 센다.
+// 왜: 본문의 「규칙은 고칠 수 있음」 같은 문장이 표시로 통과해 규칙 자리 없는 메모리가 안 잡혔다.
+// 전제: 문서 이름만 적은 자리(GUIDE.md)는 백틱이나 확장자가 있어야 센다. 맨 낱말은 문장과 못 가른다.
+export function hasRulePlace(line) {
+  for (const m of line.matchAll(/규칙은/g)) {
+    const rest = line.slice(m.index);
+    if (pathTokens(rest).some((t) => t.includes('/') || /\.[A-Za-z]{1,5}$/.test(t))) return true;
+  }
+  return false;
+}
+
+// 규칙 줄에서 문서 경로 뒤에 붙은 「절」 이름들.
+function sectionRefs(line, token) {
+  const esc = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`${esc}\`?(?:의|와|과)?[ \t]*(?:§(\\d+)[ \t]*)?(?:「([^」\n]+)」)?`, 'g');
+  return [...line.matchAll(re)].map((m) => (m[2] ? m[2].trim().replace(/^#+\s*/, '') : m[1] ? { num: m[1] } : null)).filter(Boolean);
+}
+
+// 가리킨 절들의 마지막 고침 시각(ms). 절을 못 찾거나 줄별 기록을 못 읽으면 파일 전체의 마지막 커밋으로 본다.
+function ruleChangedAt(file, secNames) {
+  const dir = path.dirname(file);
+  const whole = Number(gitOut(dir, ['log', '-1', '--format=%ct', '--', file]).trim()) * 1000;
+  if (!secNames.length || !whole) return whole;
+  const text = read(file);
+  const all = lines(text);
+  let best = 0;
+  for (const name of secNames) {
+    const at = all.findIndex((l) => /^#{1,6}\s/.test(l) && (typeof name === 'string' ? l.includes(name) : new RegExp(`^#{1,6}\\s+(?:§\\s*)?${name.num}(?:[.\\s)]|$)`).test(l)));
+    if (at < 0) return whole;
+    const level = /^#+/.exec(all[at])[0].length;
+    let end = all.length;
+    for (let i = at + 1; i < all.length; i++) { const m = /^(#{1,6})\s/.exec(all[i]); if (m && m[1].length <= level) { end = i; break; } }
+    const out = gitOut(dir, ['blame', '--porcelain', '-L', `${at + 1},${end}`, '--', file]);
+    const times = [...out.matchAll(/^committer-time (\d+)$/gm)].map((m) => Number(m[1]) * 1000);
+    if (!times.length) return whole;
+    best = Math.max(best, ...times);
+  }
+  return best;
 }
 
 // 메모리 폴더 점검.
@@ -438,7 +601,7 @@ export function analyzeMemory(dir, { repos = [], now = Date.now(), since = 0 } =
         if (!hit) out.broken.push({ file: f, line: i + 1, ref: t });
       }
     }
-    const ruleLine = lines(text + '\n' + entryOf(f)).filter((l) => /규칙은/.test(l));
+    const ruleLine = lines(text + '\n' + entryOf(f)).filter(hasRulePlace);
     if (!ruleLine.length && !/문서 자리 없음/.test(text + entryOf(f))) out.noRuleMark.push(f);
     const exp = /유효:\s*(\d{4}-\d{2}-\d{2})/.exec(head(text, 12));
     if (exp && exp[1] < today) out.expired.push({ file: f, until: exp[1] });
@@ -450,7 +613,7 @@ export function analyzeMemory(dir, { repos = [], now = Date.now(), since = 0 } =
         if (!p || !fs.existsSync(p)) continue;
         if (seenRule.has(p)) continue;
         seenRule.add(p);
-        const ct = Number(gitOut(path.dirname(p), ['log', '-1', '--format=%ct', '--', p]).trim()) * 1000;
+        const ct = ruleChangedAt(p, sectionRefs(l, t)) ;
         if (ct && ct > mtime && ct > since) out.mismatch.push({ file: f, rule: p, ruleCommit: new Date(ct).toISOString().slice(0, 10), memoryModified: new Date(mtime).toISOString().slice(0, 10) });
       }
     }
@@ -459,13 +622,16 @@ export function analyzeMemory(dir, { repos = [], now = Date.now(), since = 0 } =
 }
 
 // 고침 기록(fixes.tsv)의 뿌리와 고친 곳이 지금 없는 파일을 가리키는 줄을 파일별로 묶는다. 기록은 고치지 않고 읽기만 한다.
-// 까닭: 파일을 옮기거나 지운 뒤 고침 기록이 옛 경로를 가리키면 뿌리 묶음과 효과 표가 이어지지 않는데 지금까지 아무도 세지 않았다(2026-11-08 바퀴 3 판정).
+// 까닭: 파일을 옮기거나 지운 뒤 고침 기록이 옛 경로를 가리키면 뿌리 묶음과 효과 표가 이어지지 않는데 지금까지 아무도 세지 않았다.
 // 전제: 상대 경로는 그 프로젝트 루트와 설치 폴더(~/.claude) 어디에도 없을 때만 없다고 본다(범위를 잘못 적은 프로젝트 줄이 설치 폴더 파일을 가리키는 일이 있어서). 뿌리가 「장치 없음: …」이거나 고친 곳이 확장자 있는 파일 경로가 아니면(예: 「선택지 1#자리」) 파일이 아니라고 보고 건너뛴다.
-export function staleFixTargets(fixes, { claudeDir, home = os.homedir(), exists = fs.existsSync, projectOf = (p) => p, kitDir = '', moved = () => null } = {}) {
+export function staleFixTargets(fixes, { claudeDir, home = os.homedir(), exists = fs.existsSync, projectOf = (p) => p, kitDir = '', moved = () => null, tempDirs = [] } = {}) {
   const found = new Map();
+  // 끝낸 진행 기록과 임시 자리는 지우는 것이 정리라, 그 자리를 가리킨 줄을 없는 파일로 세면 정리할수록 숫자가 는다.
+  const temp = tempDirs.map((d) => d.replace(/^\/+|\/+$/g, '')).filter(Boolean);
+  const transient = (file) => /(?:^|\/)plan\/work\//.test(file) || /-progress\.md$/.test(file) || /(?:^|\/)scratchpad\//.test(file) || /^(?:\/private)?\/tmp\//.test(file) || temp.some((d) => file.startsWith(`${d}/`) || file.includes(`/${d}/`));
   const note = (f, raw, kind) => {
     const file = fixFileOf(raw);
-    if (!file) return;
+    if (!file || transient(file)) return;
     if (fixFileCandidates(file, f.project, { claudeDir, home, projectOf, kitDir }).some((c) => exists(c))) return;
     // 옮겨진 파일(커밋 기록에서 옛 경로가 새 경로로 이어짐)은 효과 표가 새 경로로 읽으니 없는 파일이 아니라 옮겨진 것으로 센다. 지운 파일은 「지운 자리」로 따로 센다.
     const where = moved(file);
@@ -505,7 +671,10 @@ export function countsOf(result) {
     '메모리 유효 기한 지남': mem((m) => m.expired.length),
     '메모리 규칙 어긋남 의심': mem((m) => m.mismatch.length),
   };
-  return { counts, total: Object.values(counts).reduce((a, b) => a + b, 0) };
+  // 고침 기록의 없는 파일은 덧붙이기만 하는 기록의 옛 줄이라 고쳐서 줄일 수 없어, 수는 보이되 합계에서 뺀다.
+  // 왜: 합계 28건 가운데 15건이 이것이라 회고 세 번이 같은 뿌리만 다시 적었고, 정리로 줄어든 몫이 합계에 드러나지 않았다.
+  const total = Object.entries(counts).reduce((a, [k, v]) => a + (k === '고침 기록의 없는 파일' ? 0 : v), 0);
+  return { counts, total };
 }
 
 export function formatHealth(result, { days }) {
@@ -514,11 +683,11 @@ export function formatHealth(result, { days }) {
   for (const r of result.repos) {
     out.push(`\n== ${r.repo}`);
     out.push(`다 쓴 기록 후보 ${r.finished.length}개 (작업 기록 ${r.workItems.length}개 가운데. 조건: 정본이 가리키는 줄 0, 열린 칸이 있는 다른 작업 기록이 가리키지 않음, 쓰는 중 아님, 열린 칸 0과 미정 절 비음, 이어진 브랜치가 머지 안 된 것 아님)`);
-    for (const w of r.finished) out.push(`  - ${w.path}: 정본이 가리키는 줄 ${w.refs}, 세션 ${w.session.state}, 열린 칸 ${w.openBoxes ?? '-'}, 미정 절 ${w.undecided}, ${w.branch.branch} ${w.branch.state}, 나이 ${w.ageDays}일(${w.ageSource})`);
+    for (const w of r.finished) out.push(`  - ${w.path}: 정본이 가리키는 줄 ${w.refs}, 세션 ${w.session.state}, 열린 칸 ${w.openBoxes ?? '-'}, 미정 절 ${w.undecided},${w.codeRefs ? ` 코드가 가리키는 줄 ${w.codeRefs},` : ''} ${w.branch.branch} ${w.branch.state}, 나이 ${w.ageDays}일(${w.ageSource})`);
     const held = r.workItems.filter((w) => w.pointedByOpen?.length && w.refs === 0 && w.openBoxes === 0);
     if (held.length) out.push(`  열린 진행 기록이 가리켜 뺀 것 ${held.length}개: ${held.slice(0, 6).map((w) => path.basename(w.path)).join(', ')}${held.length > 6 ? ' …' : ''}`);
-    out.push(`멈춘 진행 기록 ${r.stalled.length}개 (열린 칸이 있고 ${days}일 넘게 안 바뀜, 「기다림:」 줄 있으면 뺌)`);
-    for (const w of r.stalled) out.push(`  - ${w.path}: 열린 칸 ${w.openBoxes}, ${w.ageDays}일 전(${w.ageSource}), 세션 ${w.session.state}`);
+    out.push(`멈춘 진행 기록 ${r.stalled.length}개 (열린 칸이 있거나 다 쓴 기록 후보가 못 된 채 ${days}일 넘게 안 바뀜, 「기다림:」 줄은 아직 안 온 날짜가 있으면 빼고 그 밖에는 7일 넘게 안 바뀌면 셈. 끝났으면 남길 사실을 정본으로 옮기고 가리킴을 고친 뒤 지운다)`);
+    for (const w of r.stalled) out.push(`  - ${w.path}: ${w.why}, ${w.ageDays}일 전(${w.ageSource}), 세션 ${w.session.state}`);
     out.push(`부푼 문서 ${r.bloated.length}개`);
     for (const b of r.bloated) out.push(`  - ${b.path}: ${b.why.join(', ')} (바이트 ${b.bytes}, 근거 절 ${(b.evidenceRatio * 100).toFixed(0)}%, 「」 ${b.quotes}, 긴 표 행 ${b.longRows})`);
     const sp = r.staleProps ?? [];
@@ -543,16 +712,19 @@ export function formatHealth(result, { days }) {
   for (const x of (sf.moved ?? []).slice(0, 8)) out.push(`    - ${x.file} -> ${x.to} (${String(x.hash).slice(0, 7)})`);
   out.push(`  지운 파일 ${(sf.gone ?? []).length}개, ${sf.goneLines ?? 0}줄 (처리할 것에 「지운 자리」로 붙음. 회고가 대신 막는 장치를 보고 유지나 무관으로 닫음)`);
   for (const x of (sf.gone ?? []).slice(0, 8)) out.push(`    - ${x.file} (${String(x.hash).slice(0, 7)}에서 지움)`);
-  const dc = result.deviceCommits ?? { fix: [], featHook: [], rootless: [] };
-  out.push(`고침 기록이 가리키지 않는 장치 고침 커밋 ${dc.fix.length}개 (최근 ${result.deviceDays ?? 3}일 가운데 해시 안내가 깔린 뒤 커밋만, 고친 장치 파일마다 메모에 커밋 해시가 있고 고친 곳이나 뿌리가 그 파일인 줄이 있어야 가리킨 것으로 봄. 처리는 fix-log.js judge의 처리할 것)`);
-  for (const c of dc.fix.slice(0, 10)) out.push(`  - ${c.short} ${c.subject.slice(0, 60)} (${c.files.slice(0, 3).map((f) => f.split('/').pop()).join(', ')}${c.files.length > 3 ? ' 외' : ''})`);
-  if (dc.fix.length > 10) out.push(`  ... 외 ${dc.fix.length - 10}개 (--json으로 전부)`);
-  if (dc.rootless?.length) out.push(`  뿌리 없는 고침 줄로만 닫힌 커밋 ${dc.rootless.length}개 (재발을 잴 수 없음, 처리할 것 건수에는 넣지 않음): ${dc.rootless.slice(0, 8).map((c) => c.short).join(', ')}`);
-  out.push(`  확인 후보 ${dc.featHook.length}개 (feat 접두어지만 막는 훅을 고친 커밋이라 놓친 경우를 고쳤으면 기록. 처리할 것 건수에는 넣지 않음)${dc.featHook.length ? `: ${dc.featHook.slice(0, 8).map((c) => c.short).join(', ')}` : ''}`);
+  const dc = result.deviceCommits;
+  if (dc) {
+    out.push(`고침 기록이 가리키지 않는 장치 고침 커밋 ${dc.fix.length}개 (최근 ${result.deviceDays ?? 3}일 가운데 해시 안내가 깔린 뒤 커밋만, 고친 장치 파일마다 메모에 커밋 해시가 있고 고친 곳이나 뿌리가 그 파일인 줄이 있어야 가리킨 것으로 봄. 처리는 fix-log.js judge의 처리할 것)`);
+    for (const c of dc.fix.slice(0, 10)) out.push(`  - ${c.short} ${c.subject.slice(0, 60)} (${c.files.slice(0, 3).map((f) => f.split('/').pop()).join(', ')}${c.files.length > 3 ? ' 외' : ''})`);
+    if (dc.fix.length > 10) out.push(`  ... 외 ${dc.fix.length - 10}개 (--json으로 전부)`);
+    if (dc.rootless?.length) out.push(`  뿌리 없는 고침 줄로만 닫힌 커밋 ${dc.rootless.length}개 (재발을 잴 수 없음, 처리할 것 건수에는 넣지 않음): ${dc.rootless.slice(0, 8).map((c) => c.short).join(', ')}`);
+    out.push(`  확인 후보 ${dc.featHook.length}개 (feat 접두어지만 막는 훅을 고친 커밋이라 놓친 경우를 고쳤으면 기록. 처리할 것 건수에는 넣지 않음)${dc.featHook.length ? `: ${dc.featHook.slice(0, 8).map((c) => c.short).join(', ')}` : ''}`);
+  }
   out.push('\n== 재기만 하는 지표');
   out.push(`앞 기록보다 늘어난 지표 ${result.rose.length}개`);
   for (const x of result.rose) out.push(`  - ${x.key}: ${x.before} -> ${x.value} (${x.since} 기록 대비)`);
-  if (result.seeded.length) out.push(`  처음 보는 지표 ${result.seeded.length}개는 이번 값을 기록해 다음부터 견줍니다.`);
+  const firstSeen = result.seeded.filter((x) => !x.again);
+  if (firstSeen.length) out.push(`  처음 보는 지표 ${firstSeen.length}개는 이번 값을 기록해 다음부터 견줍니다.`);
   for (const m of result.memories) {
     out.push(`\n== 메모리 ${m.dir}`);
     if (m.index) out.push(`목록 파일: ${m.index.lines}줄, ${m.index.bytes}바이트`);

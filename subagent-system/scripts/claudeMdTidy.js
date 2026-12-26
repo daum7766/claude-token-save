@@ -110,6 +110,7 @@ export function classifyLines(text) {
 }
 
 const OPUS_5_5 = 'claude-opus-5-5';
+const OPUS_5_6 = 'claude-opus-5-6';
 
 const REMOVABLE = [
   ['thinking-directive', /\bthink\s+(hard|harder|carefully|deeply|very\s+hard)\b|\bultrathink\b|\bthink\s+step[- ]by[- ]step\b|\bstep[- ]by[- ]step\b|단계별로 (차근차근 )?생각|깊이 생각해|신중(하게|히) 생각|차근차근 생각/i],
@@ -117,19 +118,25 @@ const REMOVABLE = [
   ['vague-design', /make it (look )?(pretty|beautiful|modern|nice|clean)\b|예쁘게|멋지게|세련되게|이쁘게/i],
 ];
 
+// Opus 5.6은 이런 줄을 글자 그대로 따라 답이 읽기 어려워진다(APPLY_GUIDE.md 「CLAUDE.md 정리」).
+const REMOVABLE_5_6 = [
+  ['terse-grammar', /sacrific(e|ing) grammar|문법을?\s*(희생|무시|포기)/i],
+];
+
 export function modelApplies(model) {
   if (!model) return null;
-  return model.includes(OPUS_5_5);
+  return model.includes(OPUS_5_5) || model.includes(OPUS_5_6);
 }
 
 export function findRemovableLines(text, model) {
   const applies = modelApplies(model);
   if (applies === false) return { applies, lines: [] };
+  const removable = model?.includes(OPUS_5_5) ? REMOVABLE : [...REMOVABLE, ...REMOVABLE_5_6];
   const { zones } = findKitZones(text);
   const lines = [];
   for (const l of scan(text)) {
     if (!l.raw.trim() || l.inFence || inPairedZone(zones, l.n)) continue;
-    const hit = REMOVABLE.find(([, re]) => re.test(l.raw));
+    const hit = removable.find(([, re]) => re.test(l.raw));
     if (hit) lines.push({ line: l.n, text: l.raw.trim(), category: hit[0] });
   }
   return { applies, lines };
@@ -250,7 +257,7 @@ export function analyzeClaudeMd({ configDir, model, limit, keptLines, now, home 
   const exists = fs.existsSync(file);
   const loaded = claudeMdVerdict({ configDir: dir, limit, keptLines, home });
   if (!exists) {
-    return { file, exists, zones: [], zoneEdits: [], lines: [], loaded, opus55: { applies: modelApplies(model), lines: [] }, backupPath: null };
+    return { file, exists, zones: [], zoneEdits: [], lines: [], loaded, modelAdvice: { applies: modelApplies(model), lines: [] }, backupPath: null };
   }
   const text = fs.readFileSync(file, 'utf8');
   const { zones, zoneEdits } = findKitZones(text);
@@ -269,7 +276,7 @@ export function analyzeClaudeMd({ configDir, model, limit, keptLines, now, home 
       confirmed: false,
     },
     loaded,
-    opus55: findRemovableLines(text, model),
+    modelAdvice: findRemovableLines(text, model),
     backupPath: backupPathFor(file, { now }),
   };
 }

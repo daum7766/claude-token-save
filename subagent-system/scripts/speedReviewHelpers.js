@@ -1,9 +1,8 @@
 /**
  * 회고의 병목 분석이 쓰는 계산. 대화 기록에서 절차 회차를 찾고, 속도 개선 대상을 고르고, 적용 효과를 견준다.
  */
-import fs from 'node:fs';
 import path from 'node:path';
-import { sessionCwd, projectRoot } from './claudeProjectPaths.js';
+import { findAgentTranscript, sessionCwd, projectRoot } from './claudeProjectPaths.js';
 import { analyzeTranscript, readMessageRows } from './transcriptTiming.js';
 import { UP_MIN_COUNT, UP_MIN_RATIO, agentIdOf } from './subagentRetroHelpers.js';
 
@@ -117,8 +116,8 @@ export function findProcedureRuns(sessionFile, opts = {}) {
   const segsByAgent = new Map();
   const segsOf = (id) => {
     if (!segsByAgent.has(id)) {
-      const f = path.join(subDir, `agent-${id}.jsonl`);
-      segsByAgent.set(id, fs.existsSync(f) ? activitySegments(f) : []);
+      const f = findAgentTranscript(subDir, id);
+      segsByAgent.set(id, f ? activitySegments(f) : []);
     }
     return segsByAgent.get(id);
   };
@@ -320,8 +319,10 @@ const badItem = (kind, item, isBad) => (kind === 'cell' ? isBad(item.id) : item.
 export function effects({ speedLog, cellsAll, proceduresAll, isBad = null }) {
   const byTarget = new Map([...cellsAll, ...proceduresAll].map((c) => [c.target, c]));
   const applies = speedLog.filter((e) => e.type === '적용');
+  // 뒤에 같은 대상의 되돌림 줄이 있는 개선은 효과를 재지 않는다. 걷어 낸 개선을 회고마다 되돌리자고 다시 찍지 않게 한다
+  const reverted = (e) => applies.some((o) => o.what === '되돌림' && o.target === e.target && Date.parse(o.at) > Date.parse(e.at));
   return applies
-    .filter((e) => e.what === '속도 개선')
+    .filter((e) => e.what === '속도 개선' && !reverted(e))
     .map((e) => {
       const next = applies.find((o) => o.target === e.target && Date.parse(o.at) > Date.parse(e.at));
       const c = byTarget.get(e.target);
@@ -342,3 +343,13 @@ export function effects({ speedLog, cellsAll, proceduresAll, isBad = null }) {
 
 // 칸 후보나 절차 후보 안에서 문제가 붙은 항목 수. 적용할 때 적용 전 품질로 남긴다.
 export const countBad = (candidate, isBad) => (candidate.kind === 'cell' ? candidate.agents : candidate.runs).filter((x) => badItem(candidate.kind, x, isBad)).length;
+
+// 병목 분석의 빠른 회차와 느린 회차. 다른 프로젝트의 작은 일과 짝지으면 비교가 서지 않아,
+// 빠른 회차는 느린 회차와 같은 프로젝트(proj)의 다른 회차에서 먼저 고르고, 없을 때만 전체에서 고른다.
+export function pickPair(timed) {
+  const slow = timed.reduce((a, b) => (b.sec > a.sec ? b : a));
+  const same = timed.filter((t) => t !== slow && t.proj && t.proj === slow.proj);
+  const pool = same.length ? same : timed;
+  const fast = pool.reduce((a, b) => (b.sec < a.sec ? b : a));
+  return { fast, slow, sameProject: same.length > 0 };
+}

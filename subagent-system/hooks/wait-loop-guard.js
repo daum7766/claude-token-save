@@ -10,7 +10,7 @@
  *  막지 않는 반복문: 조건이 `mkdir`, `flock`처럼 잠금을 얻는 명령인 것(`until mkdir "$LOCK"; do sleep 15; done`). 결과가 아니라 차례를 기다리는 것이고 다른 길이 없다. 지난 10일 기록에서 프로젝트의 전체 시험 잠금 스크립트가 이 꼴로 4번 걸렸다.
  *  조건이 `curl`인 반복문(서버가 뜨기를 기다리는 것)은 막되 `curl --retry-connrefused`로 한 번에 기다리는 법을 알린다.
  *  heredoc 본문과 따옴표 안 글은 명령으로 보지 않는다. 다만 셸(bash, sh, zsh)에 넘기는 heredoc 본문, `bash -c`와 `eval`의 글은 셸 글이라 같은 눈으로 본다.
- * 왜: 기다리는 반복문은 셸 제한(180초)에 걸려 다시 기다리거나 완료 알림을 놓치게 한다. 서브에이전트 정의에 「sleep이나 until로 기다리지 않음」 문장이 있는데도 한 회차에 20번 되풀이됐다
+ * 왜: 서브에이전트의 앞 명령은 시간 제한을 길게 줘도 180초에 뒤로 넘어가, 기다리는 반복문은 그 제한에 걸려 다시 기다리거나 완료 알림을 놓치게 한다. 서브에이전트 정의에 「sleep이나 until로 기다리지 않음」 문장이 있는데도 한 회차에 20번 되풀이됐다
  *  (대화 기록 7건 가운데 5건, 반복문 약 46분). 문장으로 안 막혀 막는 훅으로 옮겼다.
  * 전제:
  *  - 낱말 나누기는 guardShared.cjs(바닥 묶음의 공용 부품)를 쓴다. 그 파일이 없으면 이 훅은 아무것도 막지 않는다.
@@ -27,6 +27,12 @@ try {
 } catch {
   sh = null;
 }
+let addOns = () => [];
+try {
+  ({ addOns } = require('./kit-hook.cjs'));
+} catch {
+  // 감싸개가 없으면 얹은 검사 없이 돈다
+}
 let logAsk = () => {};
 try {
   ({ logAsk } = require('./ask-log.js'));
@@ -34,7 +40,7 @@ try {
   // 기록 모듈이 없어도 판정은 낸다
 }
 
-const MESSAGE = '결과를 기다리는 반복문은 막습니다. 남은 일이 결과뿐이면 앞에서 돌리고(제한 10분), 뒤에서 돌렸으면 완료 알림을 받습니다.';
+const MESSAGE = '결과를 기다리는 반복문은 막습니다. 서브에이전트의 앞 명령은 180초에 뒤로 넘어가니, 3분 넘는 일은 뒤에서 돌리고 그동안 할 확인을 하며, 남은 일이 결과뿐이면 `node ~/.claude/subagent-system/scripts/wait-for.cjs --pid <번호>`(또는 `--grep <글> <로그>`)로 기다립니다(안 끝났으면 같은 명령을 다시 냅니다).';
 const LONG_SLEEP_SEC = 30;
 const MAX_FILE_BYTES = 256 * 1024;
 const MAX_DEPTH = 3;
@@ -240,8 +246,13 @@ function verdict(state) {
 
 const newState = () => ({ loops: 0, lockLoops: 0, ready: false, sleeps: [], hit: null });
 
-function judge(data) {
-  if (!sh || !data || data.tool_name !== 'Bash' || !data.agent_id) return null;
+function judge(data, env = process.env) {
+  if (!sh || !data || data.tool_name !== 'Bash') return null;
+  for (const a of addOns(__filename, { sh, stripHeredocs, segmentsOf, headIndex, base, SHELLS, SEP, MAX_DEPTH })) {
+    const added = a.bashProblem?.(data, env);
+    if (added) return added;
+  }
+  if (!data.agent_id) return null;
   const cmd = data.tool_input?.command;
   if (typeof cmd !== 'string' || !/sleep|\.sh\b/.test(cmd)) return null;
   const ctx = { cwd: data.cwd || process.cwd(), env: new Map(), written: new Map(), seen: new Set() };

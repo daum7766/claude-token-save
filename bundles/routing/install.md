@@ -4,7 +4,7 @@
 
 ## 질문
 
-전제 확인에 더해 이 묶음만 보는 것을 설치 질문 앞에 한다. 안 맞는 전제로 질문을 다 받은 뒤 멈추는 일이 없게 하려는 것이다.
+`APPLY_GUIDE.md` 「전제 확인」에 더해 이 묶음만 보는 것을 설치 질문 앞에 한다.
 
 - `claude --version`이 2.1.293 이상이어야 한다(정의 `haiku-*`가 쓰는 Haiku 5.5의 요구 버전). 낮으면 멈추고 업데이트를 안내한다. 설치 방식별 명령은 `claude update`(네이티브), `brew upgrade claude-code`, `winget upgrade Anthropic.ClaudeCode`, `npm install -g @anthropic-ai/claude-code@latest`다.
 - `CLAUDE_CODE_EFFORT_LEVEL`(정의의 effort를 덮어씀)이나 `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`(정의의 모델을 덮어씀)가 켜져 있으면(`1`, `true`, `yes`, `on`) 라우팅 표가 의도대로 안 돈다고 알린다. 읽는 순서는 프로젝트 `.claude/settings.local.json`의 `env`, 프로젝트 `.claude/settings.json`의 `env`, 사용자 `settings.json`의 `env`, 셸이다. 조직 관리 설정과 `--settings` 파일의 값은 읽지 못하므로 `미확인`이다.
@@ -16,7 +16,7 @@
 
 **주로 하는 일.** `docs/ROUTING_PRESETS.md`의 직군(백엔드, 프론트엔드와 앱, 데이터, 인프라와 운영, QA와 테스트, 기획과 문서)을 보기로 주고 여러 개를 골라도 된다고 알린다.
 - 보기마다 그 직군 표의 Sonnet medium 칸과 Opus high 칸 일을 칸마다 최대 셋 한 줄로 붙인다. 이름만 주면 고르면 무엇이 바뀌는지 알 수 없기 때문이다.
-- 추천은 사용자 `CLAUDE.md`, 사용자가 넣은 스킬의 이름과 설명, 쌓인 사용 기록에서 근거가 있을 때만 근거와 함께 단다. 프로젝트 소스는 읽지 않는다.
+- 추천은 `APPLY_GUIDE.md` 「처음 설치」의 Q2 추천 기준을 따르고, 프로젝트 소스는 읽지 않는다.
 - 답은 `--roles 직군,…`이 된다. 하나도 안 고르면 기획과 문서 표로 시작하고 `--roles`를 생략하며 체크리스트는 공통 줄만 쓴다.
 
 **표와 「무조건 Opus」 확정.** 위 답으로 만든 표(합치는 규칙은 `ROUTING_PRESETS.md`의 「여러 직군을 고를 때 합치는 규칙」)와 직군 기본안을 합친 「무조건 Opus」(작업 크기와 상관없이 가장 신중한 Opus high로 보내는 영역) 목록을 보이고 빠진 일이나 고칠 것을 받는다.
@@ -25,8 +25,7 @@
 - 이름에 「누락 점검」, 「영향 범위」, 「검수」가 든 일에는 `「(고정)」`을 붙이고 알린다. 정의가 있는 칸에만 넣는다. Haiku high, Opus low 칸은 내려 보기 시험 자리라 비우고 xhigh 칸에는 새 일을 넣지 않는다.
 - 자료에서 찾은 후보(사용자 `CLAUDE.md`의 운영 배포나 DB 규칙 같은 것)는 근거를 붙여 보이고 넣을지는 사용자가 정한다. 후보가 없을 때만 기본안 그대로를 추천한다.
 
-설치 전에 알릴 것: 정의 10개, 지침 문서, 비용 기록 스크립트, 훅 여섯(`subagent-usage`, `usage-autolog`, `brief-check`, `stall-check`, `wait-loop-guard`, 개인용의 `retro-write-allow`)이 깔린다. 지시문 검사 훅 `brief-check`는 `목표:` 줄이나 결정 문서 경로가 없는 서브에이전트 지시문, 표보다 높은 정의로 보내면서 `높임:`이나 `올림:`이 없는 지시문을 보내기 전에 막는다. 600자 아래 지시와 haiku 정의는 통과한다. 목표 줄과 결정 문서 줄 검사는 회사 규칙 묶음이 깔렸을 때만 돈다(그 꼴이 회사 규칙에 있어서). `stall-check`는 실무자를 기다리며 멈출 때 깨우는 예약을 걸게 하고(뒤 작업을 기다리는 실무자와 이미 걸린 한 번짜리 예약도 센다), 이번 세션이 고친 진행 기록의 남은 일(열린 칸과 「남은 물음」)이 최종 보고의 「다음」 칸에 하나도 안 보이면 한 번 막고, 남은 일이 있는데 멈추면 이어 하게 하며, 사용자가 정할 것이 새로 생겼는데 알림을 안 보냈으면 휴대폰 알림을 보내게 한다(원격 연결이 없으면 데스크톱 알림만 간다. 사용자 설정의 휴대폰 알림이 끔이면 보지 않으며, 기본은 개인용 켬, 회사용 끔). `wait-loop-guard`는 서브에이전트가 결과를 기다리느라 `until`이나 `while` 반복문과 `sleep`을 함께 쓰거나, 30초 이상 `sleep`하거나, 그런 반복문이 든 `.sh` 파일을 실행하는 셸 명령을 막고(메인 세션은 통과) 앞에서 돌리거나 완료 알림을 받게 한다. 안전장치 묶음의 `guardShared.cjs`가 있어야 돌고, 없으면 아무것도 막지 않는다.
-
+설치 전에 알릴 것: 정의 10개, 지침 문서, 비용 기록 스크립트, 훅 여덟(`subagent-usage`, `usage-autolog`, `brief-check`, `handoff-check`, `workflow-check`, `stall-check`, `wait-loop-guard`, 개인용의 `retro-write-allow`)이 깔린다. 지시문 검사 훅 `brief-check`는 description에 표의 일 이름이 없거나 표보다 높은 정의로 보내면서 `높임:`이나 `올림:`이 없는 서브에이전트 지시를 보내기 전에 막고, 회사 규칙 묶음이 깔렸으면 `목표:` 줄이나 결정 문서 경로가 없는 지시문도 막는다. 600자 아래 지시(지시가 가리키는 지시 파일까지 더한 길이)와 haiku 정의는 시험 표시가 붙은 칸의 일을 시험 정의로 보내지 않았거나, 뒤에서 돌리는 실무자에 이름을 붙였을 때만 막는다. `handoff-check`는 다른 세션에 일을 넘기는 메시지와 그 메시지가 가리키는 문서에 `목표:` 줄이 없으면 막는다. `workflow-check`는 Workflow 스크립트가 정의 없이, 표보다 높은 정의로, 표에 없는 이름으로 에이전트를 띄우면 한 줄로 알린다(막지 않는다). `stall-check`는 실무자를 기다리며 멈출 때 깨우는 예약을 걸게 하고(뒤 작업을 기다리는 실무자와 이미 걸린 한 번짜리 예약도 센다), 이번 세션이 고친 진행 기록의 남은 일(열린 칸과 「남은 물음」)이 최종 보고의 「다음」 칸(답 끝에 AI와 사용자가 다음에 할 일을 적는 칸)에 하나도 안 보이면 한 번 막고, 남은 일이 있는데 멈추면 이어 하게 하며, 사용자가 정할 것이 새로 생겼는데 알림을 안 보냈으면 휴대폰 알림을 보내게 한다(원격 연결이 없으면 데스크톱 알림만 간다. 사용자 설정의 휴대폰 알림이 끔이면 보지 않으며, 기본은 개인용 켬, 회사용 끔). `wait-loop-guard`는 서브에이전트가 결과를 기다리느라 `until`이나 `while` 반복문과 `sleep`을 함께 쓰거나, 30초 이상 `sleep`하거나, 그런 반복문이 든 `.sh` 파일을 실행하는 셸 명령을 막고(메인 세션은 통과) 3분 넘는 일은 뒤에서 돌리고 기다림 도우미(`scripts/wait-for.cjs`)로 기다리게 한다.
 ## 설치 뒤
 
 1. **표와 「무조건 Opus」 쓰기.** 설치본 `~/.claude/subagent-system/docs/ROUTING_TABLE.md`에는 키트의 예시(백엔드)가 놓였다. 위에서 확정한 표와 목록으로 바꾸고 `키트 원본의 예시` 주석 줄을 지운다. 업데이트는 이 파일을 덮어쓰지 않는다. 일 이름 형식은 `ROUTING_PRESETS.md`의 「표 형식」을 따른다.
@@ -66,11 +65,11 @@
 - 쓰는 법(처음 설치 보고에만): 평소처럼 일을 시키면 메인이 표를 보고 알맞은 정의에 맡긴다. 결과가 모자라면 그렇다고 말하면 회고가 표를 고친다. 하지 않는 일은 표에서 빼 달라고 하면 된다. 상태는 `/retro`로 본다.
 
 **메인 설정**은 필수가 아니고 추천이다. Claude는 설정하지 않고 값이 권장값이 아니면 보고의 「정할 것」에 알린다. 메인은 맡기고 확인하는 역할이라 판단이 틀려도 알아챌 신호가 없어 Opus high를 권한다.
-- 권장값은 Opus 5.5(`claude-opus-5-5`), effort high, autocompact 400k에서 600k다. autocompact는 문맥이 차면 대화를 요약해 줄이는 기능이다. 문맥이 길수록 요청마다 캐시를 다시 읽는 비용과 만료 때 다시 쓰는 비용이 커지기 때문이다.
-- 모델은 지금 세션의 모델 ID에서 `[1m]` 꼬리와 `-YYYYMMDD`를 뗀 이름으로 본다. ID가 `claude-`로 시작하지 않거나 `@`가 들면 판정하지 않고 「`/model` 화면에서 Opus 5.5를 고른 뒤 `/effort high`, `/autocompact 400k`」만 안내한다.
-- effort는 `CLAUDE_CODE_EFFORT_LEVEL`, 사용자 `settings.json`의 `modelSettings.claude-opus-5-5.effortLevel`, 기본값 medium 순으로 읽는다. autocompact는 `modelSettings.claude-opus-5-5.autoCompactWindow`, 최상위 `autoCompactWindow` 순이다.
+- 권장값은 Opus 5.6(`claude-opus-5-6`, Claude Code v2.1.354 이상), effort high, autocompact 400k에서 600k다. autocompact는 문맥이 차면 대화를 요약해 줄이는 기능이다. 문맥이 길수록 요청마다 캐시를 다시 읽는 비용과 만료 때 다시 쓰는 비용이 커지기 때문이다. 조직이나 제공자가 5.6을 아직 열지 않았으면 이 절의 모델 이름과 ID를 Opus 5.5(`claude-opus-5-5`)로 바꿔 읽는다.
+- 모델은 지금 세션의 모델 ID에서 `[1m]` 꼬리와 `-YYYYMMDD`를 뗀 이름으로 본다. ID가 `claude-`로 시작하지 않거나 `@`가 들면 판정하지 않고 「`/model` 화면에서 Opus 5.6을 고른 뒤 `/effort high`, `/autocompact 400k`」만 안내한다.
+- effort는 `CLAUDE_CODE_EFFORT_LEVEL`, 사용자 `settings.json`의 `modelSettings.claude-opus-5-6.effortLevel`, 기본값 medium 순으로 읽는다. autocompact는 `modelSettings.claude-opus-5-6.autoCompactWindow`, 최상위 `autoCompactWindow` 순이고, 둘 다 없거나 `auto`면 400k 안팎이라 권장값으로 본다. 5.5에 저장한 값은 5.6에 이어지지 않는다.
 - `CLAUDE_CODE_DISABLE_1M_CONTEXT`가 켜져 있거나 `CLAUDE_CODE_AUTO_COMPACT_WINDOW`가 있거나 프로젝트 설정이 정했거나 `maxEffortLevel`이 high보다 낮으면 그 항목은 판정하지 않는다. 읽은 곳을 「알아 둘 것」에 적는다.
-- 명령 셋은 권장값이 아닌 항목만 `/model claude-opus-5-5`, `/effort high`, `/autocompact 400k` 순으로 넣는다. `/effort`와 `/autocompact`는 모델마다 저장되므로 `/model`을 먼저 친다고 적는다. 모두 권장값이면 쓰지 않는다.
+- 명령 셋은 권장값이 아닌 항목만 `/model claude-opus-5-6`, `/effort high`, `/autocompact 400k` 순으로 넣는다. `/effort`와 `/autocompact`는 모델마다 저장되므로 `/model`을 먼저 친다고 적는다. 모두 권장값이면 쓰지 않는다.
 
 ## 업데이트
 
@@ -78,7 +77,7 @@
 - `rates.json`은 설치본 값을 지키고 키트에만 있는 모델만 더한다. 값이 다른 모델(가격이 바뀐 경우)은 모델별 차이를 보이고 묻는다.
 - 옛 설치본의 GUIDE에 있던 사용자 표와 무조건 Opus 목록은 `ROUTING_TABLE.md`로, 사용자 규칙 줄은 `docs/MIGRATED_USER_RULES.md`로 옮겨진다. 그 규칙 줄은 정책이면 사용자 `CLAUDE.md`로, 방법이면 규칙 파일로 나눠 옮기고 옮긴 줄은 그 파일에서 지울지 묻는다.
 - 옛 `records/retro-pending.md`의 항목은 `docs/PROPOSALS.md`의 `## 제안` 아래로 옮겨지고 원본은 `.bak-update-…`로 남는다. 보고의 `retroPending`을 보인다.
-- 정의의 description 줄은 설치 값이라 키트와 병합하지 않고 라우팅 표에서 다시 만든다(첫 문장만 키트 것). 알림이 나오면 그대로 보인다(손볼 것 없음).
+- 정의의 description 줄은 `APPLY_GUIDE.md` 「업데이트」대로 라우팅 표에서 다시 만든다(첫 문장만 키트 것). 알림이 나오면 그대로 보인다(손볼 것 없음).
 - `config.json`의 `retroWriteAllow`가 false이면서 이번 `update`가 그 키를 채웠으면(`config.changes`에 `retroWriteAllow: 없음 -> false`) 개인용은 켤지 묻는다. 회사용에서 `set-profile personal`로 바꾼 직후는 키가 이미 false로 있어 `update`가 채우지 않으므로, `set-profile`의 `notes`에 `retroWriteAllow는 false 그대로`가 나온 것으로 같은 질문을 한다. 까닭: 키트의 어떤 명령도 권한 스위치를 켜지 않아야 한다(`APPLY_GUIDE.md` 「개인용과 회사용」의 권한과 보호 스위치 줄).
   - 이 키가 하는 일(회고 잠금 동안 서브에이전트가 방법 파일을 쓸 때 확인 창이 뜨지 않음. 정책 문서와 권한 설정 같은 보호 목록은 늘 확인 창)을 보이고 켤지 묻는다. 켠다고 하면 `<kit-setup> --config-set "$HOME/.claude/subagent-system/config.json" retroWriteAllow true`를 돌린다. 이 명령이 settings.json의 `retro-write-allow` 훅 등록도 함께 맞춘다(결과의 `hook`이 `registered`). 안 켜면 회고의 쓰기마다 확인 창이 뜬다고 알린다.
 - agent-meter가 깔려 있으면 「agent-meter」의 갱신을 한다. 안 깔려 있고 `agentMeterDeclined`가 없으면 설치를 한 번 알리고 한다. 재시작이 필요하다고 알린다(정의와 스킬이 바뀌었을 수 있다). 「확인」의 `haiku-low` 시험과 메인 설정 판정도 처음 설치와 같게 한다.
@@ -90,7 +89,7 @@
 - agent-meter는 따로 지운다. 깔린 방식을 `claude plugin list --json`의 `id`(`agent-meter@claude-token-save`), `~/.claude/mods/agent-meter`, `env.CLAUDE_CODE_PLUGIN_DIRS`로 읽어 있는 것만 지운다.
   1. 마켓플레이스로 깔려 있으면 지울 것과 함께 보이고 승인을 받아 `claude plugin uninstall agent-meter@claude-token-save`를 돌린다. 저장된 옵션(`keep_alive`)과 플러그인 데이터도 함께 지워진다. 마켓플레이스 `claude-token-save`는 agent-meter 하나만 담고 있으니 등록도 뺄지 묻는다(`claude plugin marketplace remove claude-token-save`).
   2. 예전 방식이 있으면 `--remove-agent-meter`와 `--move-agent-meter`로 치운다.
-  3. statusLine을 정리했는지는 `config.json`의 값이 아니라 `.bak-statusline-…` 백업이 있는지로 읽는다. 있으면 되돌릴지 묻고, 되돌리기 전 지금 파일과 백업의 차이를 보인다. 설정 파일 백업은 통째로 덮지 않고(그 뒤 바뀐 다른 설정이 사라지므로) 백업에서 `statusLine` 키만 가져와 넣은 뒤 `--check-json`으로 읽어 본다. 되돌렸으면 `<kit-setup> --config-unset "$HOME/.claude/subagent-system/config.json" statusLineCleanup`도 돌린다.
+  3. statusLine을 정리했는지는 `config.json`의 값이 아니라 `.bak-statusline-…` 백업이 있는지로 읽는다. 있으면 되돌릴지 묻고, 되돌리기 전 지금 파일과 백업의 차이를 보인다. 설정 파일 백업은 통째로 덮지 않고(그 뒤 바뀐 다른 설정이 사라지므로) 백업에서 `statusLine` 키만 가져와 넣은 뒤 `--check-json`으로 읽어 본다. 되돌렸으면 `<kit-setup> --config-unset "$HOME/.claude/subagent-system/config.json" statusLineCleanup`도 돌린다(체계 전체를 지운 뒤라 `config.json`이 없으면 건너뛴다).
   4. 체계는 남기고 agent-meter만 지웠으면 `config.json`에 `agentMeterDeclined`를 `true`로 남겨 다음 업데이트가 다시 깔지 않게 한다. 다시 깔려면 `claude plugin install agent-meter --marketplace daum7766/claude-token-save`다.
 
 ## 개인용과 회사용 행
@@ -101,7 +100,7 @@
 | 새 스킬, 훅, 스크립트, 정의 만들기와 지우기, 바깥 자료 조사 | 바로 함 | 승인 뒤 |
 | 물을 것 세기 | `- 묻기:` 줄이 있는 항목만 | 제안 목록 전부 |
 | 고친 근거를 남기는 곳 | 커밋 메시지 | 최종 보고의 「하고 알린 것」 |
-| 「하고 알리기」 문턱(애매할 때) | 애매하면 하고 알림 | 되돌리는 비용이 거의 없는 것만, 나머지는 묻기(kit-core가 `kit-setup.js settings`의 「애매할 때」 줄로 읽음) |
+| 「하고 알리기」 문턱(애매할 때) | 애매하면 하고 알림 | 되돌리는 비용이 거의 없는 것만, 나머지는 묻기(`kit-setup.js settings`의 「애매할 때」 줄이 보임) |
 | 회고(`retroMode`) | `auto`: 최종 보고 뒤 묻지 않고 회고 서브에이전트가 백그라운드로 돎 | `ask`: 회고할지 묻고, 하자고 하면(`/retro now` 포함) 같은 회고 서브에이전트가 돎. 메인이 직접 회고하지 않음 |
 | 회고의 `~/.claude` 쓰기 허용(`retroWriteAllow`) | 처음 설치는 둠(회고 중 방법 자리 쓰기에 확인 창 없음, 훅은 처음 설치가 건다). 개인용으로 가는 `set-profile personal`은 바꾸지 않고 `notes`로 알린다. 업데이트로 키가 새로 생기면 끄고, 위 업데이트의 질문이 켤지 물어 `--config-set`으로 켠다(훅 등록도 그 명령이 함께 맞춤) | 두지 않음: 확인 창이 뜸. 회사용으로 가는 `set-profile company`와 다른 profile로 다시 돌린 `install`은 켜져 있으면 끄고 훅 등록도 뺀다 |
 

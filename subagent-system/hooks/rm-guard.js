@@ -18,6 +18,9 @@
  * - 그 밖의 대상(임시 폴더 밖의 실제 경로)은 승인 창을 띄운다.
  * - config.json deleteToTrash가 true면 임시 폴더와 캐시 밖의 rm(파일 하나 포함)과 --cached 없는 git rm을 거절하고 휴지통 스크립트(scripts/trash.js)를 쓰게 한다.
  *   왜: 지운 뒤 문제가 생겨도 휴지통에서 되돌릴 수 있게 하려는 것이다. 꺼져 있으면 위 판정 그대로다.
+ * - Bash 명령 글에 달러 둘 바로 뒤에 여는 괄호나 여는 중괄호가 붙은 꼴(`$$(`, `$${`)이 있으면 rm이 없어도 거절하고 「JS와 셸 본문은 Write로 파일에 쓰고 짧은 명령으로 돌린다」로 안내한다(꼬리표 rm-guard:dollar). 메인과 실무자 모두에 건다.
+ *   `$$` 홀로(SQL `DO $$`, PID `/tmp/x_$$`, sed 줄 끝)는 막지 않는다.
+ *   왜: 이 두 꼴 21건이 모두 승인 창에 걸렸고(실무자 19, 메인 2) 실무자는 창이 닫히길 기다리다 멈췄다. `$$` 홀로 쓴 약 57건은 승인 창 없이 돌았다. 승인 창 대신 훅이 먼저 거절해 안내를 주면 멈추지 않고 다시 쓴다.
  * 띄우거나 거절할 때마다 승인 창 기록(ask-log.js의 logAsk)에 한 줄을 남기고, 회고가 그 기록으로 이 훅을 고친다.
  * 전제: 낱말 나누기와 경로 풀기는 guardShared.cjs가 처음 쓰인 파이썬 판과 같게 한다. 훅 안의 예상 못 한 오류는 통과로 끝난다(훅 오류로 일을 막지 않게).
  */
@@ -83,6 +86,13 @@ function denyToTrash(t, targets) {
     + 'git 안 파일은 옮긴 뒤 그 파일만 지정해 커밋한다(git commit -- <대상>).';
   logAsk(data, 'rm-guard:trash', reason);
   throw new Decision('deny', reason);
+}
+// 하네스의 확인 창이 뜨는 글 꼴. 달러 기호는 글자 둘을 이어 만들어 이 파일 자신이 그 꼴을 담지 않게 한다.
+const DOLLAR = new RegExp(`${'\\$'.repeat(2)}[({]`);
+const DOLLAR_REASON = '명령 글에 달러 둘과 여는 괄호나 중괄호가 이어진 꼴이 있어 확인 창이 뜬다(창이 닫히길 기다리다 일이 멈춘다). JS와 셸 본문은 Write로 파일에 쓰고 짧은 명령으로 돌린다.';
+function denyDollar() {
+  logAsk(data, 'rm-guard:dollar', DOLLAR_REASON);
+  throw new Decision('deny', DOLLAR_REASON);
 }
 function deny(reason) {
   logAsk(data, 'rm-guard:deny', reason);
@@ -298,6 +308,7 @@ function main(raw) {
   let cmd = inp.command === undefined ? '' : inp.command;
   if (typeof cmd !== 'string') return;
   const cwd = data.cwd || process.cwd();
+  if (DOLLAR.test(cmd)) denyDollar();
   if (!RM.test(cmd)) return;
 
   cmd = stripHeredocs(cmd);

@@ -57,6 +57,12 @@ describe('kit-lint 규칙', { skip: NO_PARSER }, () => {
     assert.deepEqual(rulesOf(r), ['no-unused-vars:assignedOnly', 'no-unused-vars:nope', 'no-unused-vars:unusedConst', 'no-unused-vars:unusedFn']);
   });
 
+  it('주석의 연-월-일과 「(월-일 …)」 이력 꼬리는 경고하고 코드 속 값과 ignore를 단 줄은 경고하지 않는다', () => {
+    const r = sample({ 'a.cjs': "// 왜: 깨졌다(2026-12-08).\n// 놓쳤다(11-08 대표 지적).\n// 10-31판은 이름이라 경고하지 않는다.\nconst v = '2026-12-08';\n// kit-lint-ignore comment-date: 고정한 시계 값\n// 시계를 2026-10-13으로 고정한다.\nmodule.exports = v;\n" });
+    assert.deepEqual(r.out.hits.map((h) => `${h.rule}:${h.line}`), ['comment-date:1', 'comment-date:2']);
+    assert.equal(r.out.ignored, 1);
+  });
+
   it('const { 뺄키, ...나머지 }의 뺄키는 안 쓰는 변수로 세지 않는다', () => {
     const r = sample({ 'a.cjs': 'const { dropped, keep, ...rest } = require("./x");\nmodule.exports = { keep, rest };\n' });
     assert.deepEqual(rulesOf(r), []);

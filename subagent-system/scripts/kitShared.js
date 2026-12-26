@@ -94,7 +94,7 @@ export function tagUniverse({ fixes = [], usage = [], corrections = [] }) {
   return map;
 }
 
-// 메모 첫 낱말에 `add4fa4(이어서)`처럼 괄호 꼬리가 붙을 수 있어 꼬리만 떼고 agentId로 쓴다. `afinal-qr-1d66`처럼 이름이 붙은 agentId는 그대로 둔다.
+// 메모 첫 낱말에 `add4fa4(이어서)`처럼 괄호 꼬리가 붙을 수 있어 꼬리만 떼고 agentId로 쓴다. `aname-1d66`처럼 이름이 붙은 agentId는 그대로 둔다.
 // 영문, 숫자, 밑줄, 붙임표로만 된 낱말만 agentId로 받는다. 메모 첫 낱말이 「56회차」 같은 글이면 null을 내어 읽는 쪽이 줄마다 따로 센다(같은 글을 한 에이전트로 묶어 회차 수가 줄던 것을 막음).
 export const agentIdOf = (word) => {
   if (!word) return word ?? null;
@@ -135,6 +135,9 @@ export function splitOutsideParens(text) {
 // 시험 표시는 그 이름 바로 뒤에 붙으므로 어느 일의 시험인지 trials에 이름과 정의를 짝지어 담는다.
 // 시험 표시도 낫표를 빼고 적을 수 있다. 정의 이름이 백틱으로 든 (시험: …)만 시험 표시로 받아, 일반 괄호 부연과 섞이지 않는다.
 const TRIAL_MARK = /「\(시험:[^)]*\)」|\(시험:[^)]*`[^`)]+`[^)]*\)/g;
+// 짝 시험 표시는 낫표 없이 적는다. 훅이 일반 괄호로 떼어 읽으므로, 낫표로 감싸면 낫표만 이름에 남아 그 일이 표에 없는 이름이 된다.
+const PAIR_MARK = /\(짝:\s*`([a-z]+-[a-z]+)`\s*\)/;
+const QUOTED_PAIR = /「\(짝:/;
 const plainKindName = (text) => text.replace(/\([^()]*(\([^()]*\)[^()]*)*\)/g, '').replace(/\s+/g, ' ').trim();
 // 사람이 말한 일 이름을 표 칸의 이름과 기록의 일 종류가 쓰는 꼴(표시와 괄호 부연이 없는 이름)로 만든다.
 export const kindNameOf = (text) => plainKindName(String(text).replace(TRIAL_MARK, '').replace(FLOOR_MARK, '').replace(PIN_MARK, ''));
@@ -144,6 +147,7 @@ export function cellKinds(cell) {
   const pinned = [];
   const trials = [];
   const floors = [];
+  const pairs = [];
   for (const item of items) {
     const marks = item.match(TRIAL_MARK) ?? [];
     const floorDefs = [...item.matchAll(FLOOR_MARK)].map((m) => m[1] ?? m[2]);
@@ -158,8 +162,10 @@ export function cellKinds(cell) {
       if (def) trials.push({ kind: name, def });
     }
     if (floorDefs.length) floors.push({ kind: name, def: floorDefs.at(-1) });
+    const pair = item.match(PAIR_MARK);
+    if (pair) pairs.push({ kind: name, def: pair[1] });
   }
-  return { kinds, pinned, trials, floors };
+  return { kinds, pinned, trials, floors, pairs };
 }
 
 const tableCells = (line) => line.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
@@ -185,6 +191,7 @@ export function parseRoutingTable(text) {
       problems.push(`${i + 1}번째 줄(${model || '모델 이름 없음'})의 칸 수가 ${c.length}개로 머리줄의 ${head.length}개와 다릅니다`);
       continue;
     }
+    if (QUOTED_PAIR.test(lines[i])) problems.push(`${i + 1}번째 줄(${model})의 짝 시험 표시가 낫표로 싸여 일 이름이 깨집니다. 낫표를 빼고 (짝: \`정의\`)로 적으세요`);
     efforts.forEach((effort, k) => cells.push({ model, effort, ...cellKinds(c[k + 1]) }));
   }
   if (!cells.length) problems.push('모델 줄이 없습니다');

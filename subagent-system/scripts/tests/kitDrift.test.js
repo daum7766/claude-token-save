@@ -140,6 +140,15 @@ describe('kit-setup.js diff', { skip: SKIP }, () => {
     assert.ok(d.installValues.includes('subagent-system/rates.json'));
   });
 
+  it('원본 자리를 적지 않은 설치에서도 키트 폴더의 스크립트로 돌리면 그 폴더와 견주고, 설치본의 스크립트로 돌리면 원본을 모른다고 알린다', () => {
+    const { kit, cfg } = setup({ kitSourcePath: false });
+    const run = (root) => spawnSync(process.execPath, [path.join(root, 'subagent-system/scripts/kit-setup.js'), 'diff', '--json'], { env: { ...gitEnv(), CLAUDE_CONFIG_DIR: cfg }, encoding: 'utf8' });
+    const fromKit = run(kit);
+    assert.equal(fromKit.status, 0, fromKit.stderr);
+    assert.deepEqual(JSON.parse(fromKit.stdout).files, []);
+    assert.match(run(cfg).stderr, /원본 폴더를 모릅니다/);
+  });
+
   it('칸을 가른다: 키트가 앞섬, 설치본만 고침(밖, 개인 표지), 둘 다 고침, 키트에만 있음, 설치본에만 있음', () => {
     const { kit, cfg } = setup();
     put(kit, 'subagent-system/docs/RETRO.md', '# 회고\n\n새 내용\n');
@@ -226,7 +235,7 @@ describe('kit-setup.js sync', { skip: SKIP }, () => {
     assert.match(checklist, /키트 새 줄/);
     assert.match(checklist, /## 이 설치에서 더한 줄[\s\S]*이 설치 줄/);
     const def = get(cfg, 'agents/opus-high.md');
-    // 첫 문장은 키트 것, 일 이름 나열은 설치본 것(설치본 검수 4회차 6번)
+    // 첫 문장은 키트 것, 일 이름 나열은 설치본 것
     assert.match(def, /description: 키트 새 첫 문장\. 내 일 이름\./);
     assert.equal(get(cfg, 'subagent-system/.kit-base/subagent-system/docs/RETRO.md'), `# 회고\n\n새 내용 ${cfg}/y\n`);
     assert.equal(get(cfg, 'subagent-system/config.json'), configBefore);
@@ -295,7 +304,7 @@ describe('kit-setup.js sync', { skip: SKIP }, () => {
 });
 
 describe('키트에서 지운 파일(diff, sync, check-staged)', { skip: SKIP }, () => {
-  // 설치본 검수 6회차 5, 6번: 키트에서 지운 파일을 diff가 「설치본에만 있음」으로 보이고 sync가 남겼으며, 커밋 검사는 지운 파일을 보지 않았다.
+  // 키트에서 지운 파일을 diff가 「설치본에만 있음」으로 보이고 sync가 남겼으며, 커밋 검사는 지운 파일을 보지 않았다.
   const gone = (kit) => {
     fs.rmSync(path.join(kit, 'subagent-system/docs/SUBAGENT_SITUATIONS.md'));
     fs.rmSync(path.join(kit, 'subagent-system/agents/opus-high.md'));
@@ -349,7 +358,7 @@ describe('키트에서 지운 파일(diff, sync, check-staged)', { skip: SKIP },
     assert.match(r.stderr, /subagent-system\/docs\/RETRO\.md \(지움\)/);
     gitOk(cfg, 'reset', '-q', 'HEAD', '--', 'subagent-system/docs/RETRO.md');
     git(cfg, 'checkout', '--', 'subagent-system/docs/RETRO.md');
-    // 이름 바꿈의 옛 이름도 지움으로 막는다(7회차 5번)
+    // 이름 바꿈의 옛 이름도 지움으로 막는다
     gitOk(cfg, 'mv', 'rules/kit-core.md', 'rules/kit-core-old.md');
     const rn = commit();
     assert.equal(rn.status, 1);
@@ -367,7 +376,7 @@ describe('키트에서 지운 파일(diff, sync, check-staged)', { skip: SKIP },
 });
 
 describe('파일 생애 변화 표(키트 쪽 더함, 고침, 지움, 이름 바꿈 × diff, sync / 설치본 쪽 커밋)', { skip: SKIP }, () => {
-  // 설치본 검수 6~8회차에 지움, 이름 바꿈, 형식 바꿈, 키트가 앞선 파일의 설치 값 고침이 한 회차에 하나씩 나왔다. 변화마다 한 칸씩 한 시험에서 함께 본다.
+  // 지움, 이름 바꿈, 형식 바꿈, 키트가 앞선 파일의 설치 값 고침은 저마다 따로 새던 자리다. 변화마다 한 칸씩 한 시험에서 함께 본다.
   it('키트 쪽 변화: 더함은 깔고, 고침은 덮고, 지움은 치우고, 고른 규칙의 이름 바꿈은 새 이름으로 잇는다', () => {
     const { kit, cfg } = setup();
     put(kit, 'subagent-system/rules/kit-rec-a.md', '- 권장 규칙 a\n');
@@ -532,7 +541,7 @@ describe('커밋 때 검사(pre-commit과 kit-setup.js check-staged)', { skip: S
     assert.equal(commit(cfg).status, 0);
   });
 
-  it('U3-15 kitSourcePath가 있으면 고정 파일을 원본과 다르게 올린 커밋이 막히고, 없으면 성공하며, 로컬 조각 파일만 바꾼 커밋은 막히지 않는다', () => {
+  it('kitSourcePath가 있으면 고정 파일을 원본과 다르게 올린 커밋이 막히고, 없으면 성공하며, 로컬 조각 파일만 바꾼 커밋은 막히지 않는다', () => {
     const withPath = armed();
     put(withPath.cfg, 'subagent-system/local-bundles/demo-local/bundle.json', JSON.stringify(bundleDef('demo-local', 90)));
     put(withPath.cfg, 'subagent-system/local-bundles/demo-local/guard.part.json', '{"bundle":"demo-local","part":"guard","files":["hooks/demo-guard.py"],"hooks":[]}\n');

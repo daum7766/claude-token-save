@@ -31,7 +31,11 @@ const RULES = {
   'no-undef': 'warn',
   'no-unused-vars': 'warn',
   'import-missing-export': 'warn',
+  'comment-date': 'warn',
 };
+
+// 코드 주석에 쓴 날짜(YYYY-MM-DD)와 이력 꼬리 「(MM-DD …)」, 「, MM-DD)」. 이력은 버전 관리 기록과 겹치고 금방 낡는다. 값인 날짜(파일 이름, 시각, 따옴표 안 예시)는 주석에 둘 때 ignore로 가린다.
+const COMMENT_DATE = /(?<![\w/.-])20\d{2}-\d{2}-\d{2}(?![\w-])|\(\s*\d{1,2}-\d{1,2}(?=[\s,~)])[^)]*\)|,\s*\d{1,2}-\d{1,2}\)/;
 
 const ES_GLOBALS = [
   'Object', 'Function', 'Array', 'Number', 'String', 'Boolean', 'Symbol', 'BigInt', 'Math', 'JSON', 'Date', 'RegExp', 'Error', 'EvalError', 'RangeError', 'ReferenceError',
@@ -465,8 +469,9 @@ function lintFile(file, cache) {
   const hits = [];
   const add = (rule, node, message) => hits.push({ rule, severity: RULES[rule], file, line: node.loc.start.line, column: node.loc.start.column + 1, message });
   let ast;
+  const comments = [];
   try {
-    ast = acorn.parse(text, { ecmaVersion: 'latest', sourceType, allowHashBang: true, allowReturnOutsideFunction: sourceType === 'script', locations: true });
+    ast = acorn.parse(text, { ecmaVersion: 'latest', sourceType, allowHashBang: true, allowReturnOutsideFunction: sourceType === 'script', locations: true, onComment: comments });
   } catch (e) {
     hits.push({ rule: 'syntax', severity: RULES.syntax, file, line: e.loc?.line ?? 1, column: (e.loc?.column ?? 0) + 1, message: e.message.replace(/\s*\(\d+:\d+\)$/, '') });
     return { hits, ignored: [], text };
@@ -477,6 +482,11 @@ function lintFile(file, cache) {
   for (const id of r.undef) if (!declared.has(id.name)) add('no-undef', id, `정의 안 된 이름: ${id.name}`);
   for (const v of r.unused) {
     add('no-unused-vars', v.node, `안 쓰는 ${v.kind === 'import' ? '가져온 이름' : '변수'}: ${v.name}`);
+  }
+  for (const c of comments) {
+    c.value.split('\n').forEach((s, i) => {
+      if (COMMENT_DATE.test(s)) hits.push({ rule: 'comment-date', severity: RULES['comment-date'], file, line: c.loc.start.line + i, column: 1, message: '주석에 날짜나 이력 꼬리가 있음' });
+    });
   }
   // 상대 경로 ESM을 가져올 때 이름이 그쪽에 있는지 본다.
   for (const { decl, spec } of r.importedBindings) {

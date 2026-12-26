@@ -31,7 +31,7 @@ const IDLE_COMPACT_GUARD_MS = 50 * 60_000
 // 임계 자동 압축은 막지 않는다. 대화가 그 기준의 이 비율에 못 미칠 때만 유휴 압축을 건너뛴다
 const COMPACT_LIMIT_MARGIN = 0.9
 
-// 2026-11 Anthropic 가격표(platform.claude.com/docs/en/about-claude/pricing) 기준, 100만 토큰당 달러.
+// 2026-12 Anthropic 가격표(platform.claude.com/docs/en/about-claude/pricing) 기준, 100만 토큰당 달러.
 // 캐시 쓰기는 5분 1.25배, 1시간 2배. 캐시 읽기 배율은 모델마다 달라 표의 값을 그대로 옮긴다.
 // 설치된 subagent-system/rates.json을 못 읽을 때만 쓰는 값이고, 읽으면 그 파일이 이 표를 대신한다.
 type Rate = { input: number; write5m: number; write1h: number; read: number; output: number }
@@ -39,8 +39,11 @@ type RateTable = Record<string, Rate & { longPrompt?: Rate & { over: number } }>
 const BUILTIN_RATES: RateTable = {
   'claude-fable-5-2': { input: 8, write5m: 10, write1h: 16, read: 0.2, output: 40 },
   'claude-fable-5-1': { input: 10, write5m: 12.5, write1h: 20, read: 0.25, output: 50 },
+  'claude-opus-5-6': { input: 4, write5m: 5, write1h: 8, read: 0.2, output: 20 },
+  'claude-sonnet-5-6': { input: 2, write5m: 2.5, write1h: 4, read: 0.1, output: 10 },
   'claude-opus-5-5': { input: 4, write5m: 5, write1h: 8, read: 0.2, output: 20 },
   'claude-sonnet-5-5': { input: 2, write5m: 2.5, write1h: 4, read: 0.1, output: 10 },
+  'claude-opus-4-8': { input: 5, write5m: 6.25, write1h: 10, read: 0.5, output: 25 },
   'claude-haiku-5-5': {
     input: 0.1,
     write5m: 0.125,
@@ -316,6 +319,9 @@ async function findTranscript($: EngineInterface, sessionId: string): Promise<st
 
 let permissionFile = ''
 let permissionMtime = -1
+let permissionSize = 0
+// 앞에서 읽은 끝이 줄 가운데였을 수 있어 조금 겹쳐 읽는다. permission-mode 줄은 이보다 훨씬 짧다
+const PERMISSION_OVERLAP = 4096
 
 async function syncTranscript($: EngineInterface): Promise<void> {
   const id = await $.session.id().catch(() => '')
@@ -329,12 +335,21 @@ async function syncTranscript($: EngineInterface): Promise<void> {
     // 새로 연 세션은 기록 파일이 비어 있어 되살릴 것이 없다
     if (!(await read($, loops))[MAIN]) void restoreMain($, found).catch(() => undefined)
   }
-  // 권한 모드는 shift+tab으로 바뀌어도 알림이 없어서, 기록 파일이 바뀐 때마다 마지막 줄을 다시 읽는다
+  // 권한 모드는 shift+tab으로 바뀌어도 알림이 없어서, 기록 파일이 바뀐 때마다 마지막 줄을 다시 읽는다.
+  // 긴 세션의 기록은 수백 MB라 처음 한 번만 전체를 훑고, 그 뒤에는 새로 붙은 부분만 읽는다
   const stat = await $.fs.stat(path).catch(() => undefined)
   if (!stat || (permissionFile === path && stat.mtimeMs === permissionMtime)) return
-  const r = await $.process.run(['sh', '-c', 'grep -a \'"type":"permission-mode"\' "$1" | tail -n 1', 'sh', path])
+  const isAppended = permissionFile === path && stat.size >= permissionSize
+  const from = isAppended ? Math.max(0, permissionSize - PERMISSION_OVERLAP) + 1 : 1
+  // 전체를 훑을 때는 tail을 거치면 몇 배 느려 grep이 파일을 바로 읽는다
+  const r = await $.process.run(
+    from > 1
+      ? ['sh', '-c', 'tail -c "+$2" "$1" | grep -a \'"type":"permission-mode"\' | tail -n 1', 'sh', path, String(from)]
+      : ['sh', '-c', 'grep -a \'"type":"permission-mode"\' "$1" | tail -n 1', 'sh', path],
+  )
   permissionFile = path
   permissionMtime = stat.mtimeMs
+  permissionSize = stat.size
   if (r.exitCode !== 0) return
   let mode = ''
   try {
@@ -588,8 +603,16 @@ let failedWarms = 0
 const MAX_FAILED_WARMS = 2
 // 유휴 압축을 건너뛴 알림은 서브에이전트를 기다리는 한 번에 한 번만 띄워, 압축이 되풀이되어도 같은 알림이 쌓이지 않게 한다
 let isSkipNotified = false
-// 화면 부품 요청이 거절되면 그 세션에서는 표를 그리지 않고 원래 화면만 넘긴다
-let isResolveDenied = false
+// 화면 부품 요청이 거절되면 그 그리기 면(터미널, 데스크톱, 휴대폰)에서는 잠시 원래 화면만 넘기고 정한 시간 뒤 다시 청한다.
+// 한 번 거절로 세션 끝까지 표가 사라지지 않게 하되, 되풀이 거절이 그리기마다 일어나 화면을 느리게 하지 않게 간격을 둔다
+const RESOLVE_RETRY_MS = 60_000
+const resolveDeniedAt = new Map<string, number>()
+// 표를 못 그린 까닭은 기록 폴더의 파일 하나에 한 줄씩 남긴다. 같은 까닭은 간격 안에 한 번만 적고, 파일이 한도를 넘으면 뒤쪽 절반만 남긴다
+const RENDER_LOG = 'agent-meter-render.log'
+const RENDER_LOG_SAME_MS = 10 * 60_000
+const RENDER_LOG_MAX_CHARS = 256 * 1024
+const renderLoggedAt = new Map<string, number>()
+let renderLogQueue: Promise<void> = Promise.resolve()
 
 const KEEP_ALIVE_STOPPED_NOTE = '캐시 연장이 되지 않아 이 세션에서는 keep-alive를 끕니다. 계속 끄려면 /config의 agent-meter 줄에서 keep-alive를 끄세요'
 
@@ -894,8 +917,68 @@ function resetSessionState(): void {
   isKeepAliveStopped = false
   failedWarms = 0
   isSkipNotified = false
-  isResolveDenied = false
+  resolveDeniedAt.clear()
   isClockDenied = false
+}
+
+// 키트를 깔지 않은 컴퓨터에는 기록 폴더를 새로 만들지 않고 디버그 기록에만 남긴다
+async function renderLogPath($: EngineInterface): Promise<string | null> {
+  const fromEnv = (await $.env.get('SUBAGENT_RECORDS_DIR').catch(() => undefined))?.trim()
+  if (fromEnv) return `${fromEnv.replace(/[\\/]+$/, '')}/${RENDER_LOG}`
+  const root = await configRoot($)
+  if (!root || !(await $.fs.exists(`${root}/subagent-system`).catch(() => false))) return null
+  return `${root}/subagent-system/records/${RENDER_LOG}`
+}
+
+type RenderSite = { surface: string; props: { hint?: string }; viewport?: { columns?: number } }
+
+export function noteRenderMiss($: EngineInterface, kind: 'resolve' | 'draw', error: unknown, site: RenderSite, at: number): Promise<void> {
+  const m = { kind, surface: site.surface, hint: site.props.hint ?? '', columns: site.viewport?.columns, at }
+  const text = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+  const key = `${m.kind}|${m.surface}|${text}`
+  const last = renderLoggedAt.get(key)
+  if (last !== undefined && m.at - last < RENDER_LOG_SAME_MS) return renderLogQueue
+  renderLoggedAt.set(key, m.at)
+  const write = async () => {
+    // 시험의 $처럼 세션 id를 주지 않는 곳에서도 줄은 남긴다
+    const sessionId = await Promise.resolve().then(() => $.session.id()).catch(() => '')
+    const line = JSON.stringify({
+      at: new Date(m.at).toISOString(),
+      kind: m.kind,
+      error: text.slice(0, 500),
+      surface: m.surface,
+      columns: m.columns ?? null,
+      hintLength: m.hint.length,
+      hintHead: m.hint.slice(0, 80),
+      sessionId,
+    })
+    try {
+      $.ui.log(`agent-meter: 표를 못 그림 ${line}`, { to: 'debug' })
+    } catch {}
+    const path = await renderLogPath($)
+    if (!path) return
+    const before = await $.fs.read(path).then(t => (typeof t === 'string' ? t : ''), () => '')
+    const kept = before.length > RENDER_LOG_MAX_CHARS ? before.slice(before.indexOf('\n', before.length / 2) + 1) : before
+    await $.fs.write(path, `${kept}${line}\n`)
+  }
+  // 그리기를 기다리게 하지 않고, 덧붙이기끼리 겹쳐 줄이 사라지지 않게 차례로 쓴다
+  renderLogQueue = renderLogQueue.then(write).catch(() => undefined)
+  return renderLogQueue
+}
+
+// 거절 뒤 간격 안이면 다시 청하지 않고 null을 돌려준다. 받은 resolve는 그리기 면의 부품 표를 돌려주거나 던진다
+export function resolveParts<T>($: EngineInterface, site: RenderSite, at: number, resolve: () => T): T | null {
+  const deniedAt = resolveDeniedAt.get(site.surface)
+  if (deniedAt !== undefined && at - deniedAt < RESOLVE_RETRY_MS) return null
+  try {
+    const parts = resolve()
+    resolveDeniedAt.delete(site.surface)
+    return parts
+  } catch (error) {
+    resolveDeniedAt.set(site.surface, at)
+    void noteRenderMiss($, 'resolve', error, site, at)
+    return null
+  }
 }
 
 export const register: Register = (on, options) => {
@@ -1005,57 +1088,56 @@ export const register: Register = (on, options) => {
     // 상태를 먼저 읽어 숨김이 바뀔 때 다시 그려지게 구독한다
     await read($, isHidden)
     await read($, tokensRevision)
-    if (isResolveDenied || (await isMeterHidden($))) return next(e)
-
-    let parts
+    if (await isMeterHidden($)) return next(e)
+    // 1초 눈금을 구독해 두어 거절 뒤에도 다시 청할 때가 오면 다시 그려진다. 첫 눈금 전에는 시계를 직접 읽는다
+    const at = (await read($, now)) || (await nowMs($))
+    const parts = resolveParts($, e, at, () => $.ui.resolve(e))
+    if (!parts) return next(e)
+    const { Box, Text } = parts
     try {
-      parts = $.ui.resolve(e)
-    } catch {
-      // 화면 부품을 얻지 못하면 표 없이 원래 화면으로 넘기고, 그 세션에서는 다시 시도하지 않는다
-      isResolveDenied = true
+      const s = await read($, session)
+      const width = (e.viewport?.columns ?? 160) - 2
+      const all = await read($, loops)
+      const t = buildTable(s, all, at, width, await isTokensShown($), await isOneMillionDisabled($), await waitingAgents($, all))
+      const offset = pillOffset(await read($, permissionMode))
+
+      return (
+        <Box flexDirection="column">
+          <Text dimColor wrap="truncate-end">
+            {e.props.hint}
+          </Text>
+          <Box flexDirection="column" marginLeft={-offset}>
+            <Text wrap="truncate-end">
+              total <Text color="green">{money(s.usd)}</Text> | branch <Text color="yellow">{s.branch}</Text> | path <Text color="white">{s.path || '-'}</Text>
+            </Text>
+            <Text dimColor wrap="truncate-end">
+              {t.header}
+            </Text>
+            {t.rows.map(r => {
+              // 기다리는 줄도 흐리게 두되 「대기 N분」 칸의 색은 살린다
+              const isDim = !r.loop.isRunning && r.loop.id !== MAIN
+              return (
+                <Text key={r.loop.id} dimColor={isDim} wrap="truncate-end">
+                  {r.cells.map((c, i) => (
+                    <Text key={String(i)} color={isDim && !(r.isWaiting && c.color) ? undefined : c.color}>
+                      {i === 0 ? c.text : ` ${c.text}`}
+                    </Text>
+                  ))}
+                </Text>
+              )
+            })}
+            {t.hiddenCount > 0 && (
+              <Text dimColor wrap="truncate-end">
+                + {t.hiddenCount} more
+              </Text>
+            )}
+          </Box>
+        </Box>
+      )
+    } catch (error) {
+      // 오류를 던지면 엔진이 이 회차를 건너뛰고 까닭도 디버그 기록에만 남으므로, 까닭을 남기고 원래 화면으로 넘긴다
+      void noteRenderMiss($, 'draw', error, e, at)
       return next(e)
     }
-    const { Box, Text } = parts
-    // 첫 1초 눈금 전에는 시계를 직접 읽는다
-    const at = (await read($, now)) || (await nowMs($))
-    const s = await read($, session)
-    const width = (e.viewport?.columns ?? 160) - 2
-    const all = await read($, loops)
-    const t = buildTable(s, all, at, width, await isTokensShown($), await isOneMillionDisabled($), await waitingAgents($, all))
-    const offset = pillOffset(await read($, permissionMode))
-
-    return (
-      <Box flexDirection="column">
-        <Text dimColor wrap="truncate-end">
-          {e.props.hint}
-        </Text>
-        <Box flexDirection="column" marginLeft={-offset}>
-          <Text wrap="truncate-end">
-            total <Text color="green">{money(s.usd)}</Text> | branch <Text color="yellow">{s.branch}</Text> | path <Text color="white">{s.path || '-'}</Text>
-          </Text>
-          <Text dimColor wrap="truncate-end">
-            {t.header}
-          </Text>
-          {t.rows.map(r => {
-            // 기다리는 줄도 흐리게 두되 「대기 N분」 칸의 색은 살린다
-            const isDim = !r.loop.isRunning && r.loop.id !== MAIN
-            return (
-              <Text key={r.loop.id} dimColor={isDim} wrap="truncate-end">
-                {r.cells.map((c, i) => (
-                  <Text key={String(i)} color={isDim && !(r.isWaiting && c.color) ? undefined : c.color}>
-                    {i === 0 ? c.text : ` ${c.text}`}
-                  </Text>
-                ))}
-              </Text>
-            )
-          })}
-          {t.hiddenCount > 0 && (
-            <Text dimColor wrap="truncate-end">
-              + {t.hiddenCount} more
-            </Text>
-          )}
-        </Box>
-      </Box>
-    )
   })
 }

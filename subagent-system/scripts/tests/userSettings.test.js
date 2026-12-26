@@ -1,4 +1,4 @@
-// 사용자 설정 모듈(userSettings.cjs)을 시험한다. 시험 이름의 U4-n은 설치 바닥 설계 9.4의 번호다.
+// 사용자 설정 모듈(userSettings.cjs)을 시험한다.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -31,32 +31,32 @@ function cfgWith({ settings, claudeMd, config } = {}) {
 }
 
 describe('readUserSettings', () => {
-  it('U4-1 설정 문서의 호칭이 CLAUDE.md의 호칭보다 먼저다', () => {
+  it('설정 문서의 호칭이 CLAUDE.md의 호칭보다 먼저다', () => {
     const r = us.readUserSettings(cfgWith({ settings: SETTINGS('- 호칭: 팀장님'), claudeMd: '- 호칭: 대표님\n' }));
     assert.equal(r.values.callName, '팀장');
     assert.equal(r.sources.callName, 'settings');
     assert.deepEqual(r.problems, []);
   });
 
-  it('U4-2 설정 문서가 없으면 CLAUDE.md의 같은 꼴 줄을 읽는다', () => {
+  it('설정 문서가 없으면 CLAUDE.md의 같은 꼴 줄을 읽는다', () => {
     const r = us.readUserSettings(cfgWith({ claudeMd: '# 정책\n- 호칭: 대표님\n' }));
     assert.equal(r.values.callName, '대표');
     assert.equal(r.sources.callName, 'claude-md');
   });
 
-  it('U4-3 둘 다 없으면 config의 첫 결정어', () => {
+  it('둘 다 없으면 config의 첫 결정어', () => {
     const r = us.readUserSettings(cfgWith({ config: { decisionWords: ['대표', '사용자'] } }));
     assert.equal(r.values.callName, '대표');
     assert.equal(r.sources.callName, 'config');
   });
 
-  it('U4-4 아무것도 없으면 기본값', () => {
+  it('아무것도 없으면 기본값', () => {
     const r = us.readUserSettings(cfgWith());
     assert.deepEqual(r.values, { callName: '사용자', choiceForm: '질문 창', lang: 'ko', profileLine: '회사용', phoneNotify: '끔' });
     assert.deepEqual(r.sources, { callName: 'default', choiceForm: 'default', lang: 'default', profileLine: 'default', phoneNotify: 'default', raiseKinds: 'default' });
   });
 
-  it('U4-5 쌍점 없는 값 줄은 기본값으로 읽고 problems에 한 줄', () => {
+  it('쌍점 없는 값 줄은 기본값으로 읽고 problems에 한 줄', () => {
     const r = us.readUserSettings(cfgWith({ settings: SETTINGS('- 호칭') }));
     assert.equal(r.values.callName, '사용자');
     assert.equal(r.sources.callName, 'default');
@@ -113,14 +113,14 @@ describe('readUserSettings', () => {
 });
 
 describe('decisionWords, decidedByPattern, josa', () => {
-  it('U4-6 결정어: config 값, 없으면 [호칭 낱말, 사용자], 호칭도 없으면 [사용자]', () => {
+  it('결정어: config 값, 없으면 [호칭 낱말, 사용자], 호칭도 없으면 [사용자]', () => {
     assert.deepEqual(us.decisionWords(cfgWith({ settings: SETTINGS('- 호칭: 팀장님'), config: { decisionWords: ['대표', '사용자'] } })), ['대표', '사용자']);
     assert.deepEqual(us.decisionWords(cfgWith({ settings: SETTINGS('- 호칭: 팀장님') })), ['팀장', '사용자']);
     assert.deepEqual(us.decisionWords(cfgWith()), ['사용자']);
     assert.deepEqual(us.decisionWords(cfgWith({ settings: SETTINGS('- 호칭: 사용자님') })), ['사용자']);
   });
 
-  it('U4-7 「<낱말>(이|가) 정한」에만 맞는다', () => {
+  it('「<낱말>(이|가) 정한」에만 맞는다', () => {
     assert.ok(us.decidedByPattern(['팀장']).test('팀장이 정한 기능'));
     assert.ok(us.decidedByPattern(['대표']).test('대표가 정한 기능'));
     assert.ok(!us.decidedByPattern(['팀장']).test('팀장 정한 기능'));
@@ -133,7 +133,7 @@ describe('decisionWords, decidedByPattern, josa', () => {
     assert.ok(us.decidedByPattern(['A.B']).test('A.B가 정한') && !us.decidedByPattern(['A.B']).test('AxB가 정한'), '낱말의 특수문자는 글자로 본다');
   });
 
-  it('U4-8 조사 이/가는 받침으로 가른다', () => {
+  it('조사 이/가는 받침으로 가른다', () => {
     assert.equal(us.josa('대표', '이/가'), '가');
     assert.equal(us.josa('팀장', '이/가'), '이');
     assert.equal(us.josa('사용자', '이/가'), '가');
@@ -144,7 +144,7 @@ describe('decisionWords, decidedByPattern, josa', () => {
 });
 
 describe('raiseKinds, ambiguityLine', () => {
-  it('U4-9 올릴 것 줄머리를 읽고, 절이 없으면 기본 넷', () => {
+  it('올릴 것 줄머리를 읽고, 절이 없으면 기본 넷', () => {
     const three = SETTINGS('- 호칭: 팀장님', '\n## 올릴 것\n- 돈: 돈이 나가는 결정\n- 배포: 운영에 나가는 일\n- 법무：계약과 약관\n\n## 회사 틀\n- 다른 줄: 무시\n');
     assert.deepEqual(us.raiseKinds(cfgWith({ settings: three })), ['돈', '배포', '법무']);
     assert.deepEqual(us.raiseKinds(cfgWith({ settings: SETTINGS('- 호칭: 팀장님') })), ['돈', '되돌리기 어려운 일', '정책', '목표로 못 가르는 트레이드오프']);
@@ -152,7 +152,7 @@ describe('raiseKinds, ambiguityLine', () => {
     assert.deepEqual(us.raiseKinds(cfgWith({ settings: SETTINGS('- 호칭: 팀장님', '\n## 올릴 것\n(비어 있음)\n') })), us.DEFAULT_RAISE_KINDS);
   });
 
-  it('U4-10 개인용과 회사용의 「애매할 때」 줄이 kit-setup.js settings 출력의 줄과 글자 같다', { skip: missingFiles('subagent-system/scripts/kit-setup.js') }, () => {
+  it('개인용과 회사용의 「애매할 때」 줄이 kit-setup.js settings 출력의 줄과 글자 같다', { skip: missingFiles('subagent-system/scripts/kit-setup.js') }, () => {
     for (const config of [{ profile: 'personal' }, { profile: 'company' }, {}, { profile: '모름' }]) {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), 'usersettings-set-'));
       fs.mkdirSync(path.join(root, 'subagent-system'));
@@ -169,7 +169,7 @@ describe('raiseKinds, ambiguityLine', () => {
 });
 
 describe('모듈 꼴', () => {
-  it('U4-13 require와 import가 같은 함수를 주고 최상위에서 기다리지 않는다', async () => {
+  it('require와 import가 같은 함수를 주고 최상위에서 기다리지 않는다', async () => {
     const ns = await import(MODULE);
     for (const name of ['readUserSettings', 'callName', 'decisionWords', 'decidedByPattern', 'josa', 'raiseKinds', 'ambiguityLine']) {
       assert.equal(typeof us[name], 'function', name);

@@ -62,7 +62,7 @@ Q1 앞에 한 메시지로 알린다. 이 컴퓨터의 `~/.claude`에 바닥(설
 승인 창 기록 훅 `ask-log`는 바닥이라 늘 깔린다. Claude Code가 사용자에게 승인 창을 띄울 때마다 `permission-asks.jsonl`(설정 폴더, 환경 변수 `ASK_LOG_FILE`로 바꿈)에 한 줄을 남길 뿐 출력하지 않아 승인 결정에는 끼어들지 않는다. 라우팅 묶음이 있으면 회고가 그 기록으로 승인 창을 줄인다.
 질문에 답하는 동안은 아무것도 바꾸지 않고, 설치 직전에 바뀔 내용을 보여 준다. 설치하는 중에도 `CLAUDE.md` 정리처럼 따로 묻는 것이 있다. 언제든 멈출 수 있다.
 
-**Q1. 개인용과 회사용.** 「개인용과 회사용」의 표(바닥 행과 고른 묶음의 `## 개인용과 회사용 행`을 합친 것)를 그대로 보이고 고르게 한다. 답은 `--profile personal|company`가 된다. 나중에 `set-profile`로 바꾼다.
+**Q1. 개인용과 회사용.** 「개인용과 회사용」의 표(바닥 행과, 고를 수 있는 묶음 모두의 `## 개인용과 회사용 행`을 묶음 이름과 함께 합친 것)를 보이고 고르게 한다. 답은 `--profile personal|company`가 된다. 나중에 `set-profile`로 바꾼다.
 (추천: 혼자 쓰는 컴퓨터면 개인용, 승인이 필요한 팀이나 회사 컴퓨터면 회사용)
 
 **Q2. 묶음 고르기.** `<kit-setup> bundles --json`의 묶음(`title`, `summary`, 고를 항목, 기댐)을 한 메시지에 번호로 모두 보이고 한 번에 고르게 한다(「추천대로」 또는 번호 목록으로 답). 바닥(`base`)은 고르지 않고 늘 깔린다.
@@ -77,19 +77,19 @@ Q1 앞에 한 메시지로 알린다. 이 컴퓨터의 `~/.claude`에 바닥(설
 - 선택지 받는 꼴: 창(질문 창으로 고르기)이나 본문(a/b/c로 쓰기) 중 하나.
 - 답할 언어: 기본 `ko`.
 - 휴대폰 알림: 묻지 않는다. 비워 두면 사용 방식을 따라 개인용은 켬, 회사용은 끔이고, 켜고 끄려면 `--phone-notify 켬|끔|기본`(기본은 값을 비워 사용 방식을 다시 따르게 함)이다. 끔이면 결정이 생겨도 휴대폰 알림을 보내지 않고 멈춤 검사도 알림을 요구하지 않는다.
-- 쓰기: `<kit-setup> settings-init --name "<호칭>" --choice 창|본문 --lang ko`. 호칭을 주면 설정의 `decisionWords`와 `personalMarkers`에도 함께 더해진다. 설정 문서를 사용자 `CLAUDE.md`가 불러오게 하는 줄은 보이고 묻고 백업한 뒤 더한다. 이미 있으면 건너뛴다. 거절하면 목적과 올릴 것의 답은 사용자 `CLAUDE.md`에 칸으로 적는다. `## 값`은 거절해도 설정 문서에 쓴다(훅이 직접 읽는다).
+- 여기서는 답만 받고, 쓰는 것은 설치한 뒤 「4. 설치 뒤 Claude가 하는 일」의 「설정 문서」에서 한다.
 
 ### 3. 설치 실행
 
 먼저 답을 인자로 한 `--dry-run`을 돌려 결과를 보인다. 예는 아래와 같고 값은 답에 맞춘다.
 
 ```
-<kit-setup> install --profile personal --bundles company,work-git --options company.rec-report --dry-run
+<kit-setup> install --profile personal --bundles routing,safety --options safety.supabase --dry-run
 ```
 
 `--bundles`와 `--options`는 둘 다 있어야 설치가 돈다. 사용자가 고른 답만 넣고, 고른 것이 없으면 `none`을 준다. 묻지 않고 넘어가거나 「추천대로」를 사용자 답 없이 넣지 않는다. 까닭: 고를 항목에는 시험을 지우거나 DB를 다루는 규칙처럼 회사 정책과 부딪힐 수 있는 것이 있어, 사용자가 고르지 않은 것이 깔리면 안 된다. 옛 `--rules`, `--skills`, `--hooks`는 받지 않고 새 꼴을 알리며 멈춘다.
 
-- 보일 것은 놓일 파일 수(`counts`), 더해질 훅(`settings.hooks`의 `added`, 업데이트면 `replaced`의 원문도), `permissions.ask`에 더해질 개수(`settings.gitAsk`), 정해질 `config.json` 값(`config.changes`), 고르지 않아 안 깔리는 묶음과 항목(`unchosenBundles`, `unchosenOptions`), 끊긴 설치를 이어 하면 지울 것과 둘 것(`unchosenRemoved`, `unchosenKept`), 정의를 읽다 난 경고(`definitionWarnings`), 설정 문서의 사용 방식 줄을 맞췄는지(`userSettingsProfileLine`), 깔려 있던 로컬 조각 파일 수(`localPartFiles`), 그리고 알림(`notes`)이다. 개인용이면 `settings.gitAsk.keptCommitAsks`도 보이고 「개인용과 회사용」의 `keptCommitAsks` 줄대로 한다.
+- 보일 것은 놓일 파일 수(`counts`), 더해질 훅(`settings.hooks`의 `added`, 업데이트면 `replaced`의 원문도), `permissions.ask`에 더해질 개수(`settings.gitAsk`), 정해질 `config.json` 값(`config.changes`), 고르지 않아 안 깔리는 묶음과 항목(`unchosenBundles`, `unchosenOptions`), 끊긴 설치를 이어 하면 지울 것과 둘 것(`unchosenRemoved`, `unchosenKept`), 정의를 읽다 난 경고(`definitionWarnings`), 설정 문서의 사용 방식 줄을 맞췄는지(`userSettingsProfileLine`), 깔려 있던 로컬 조각 파일 수(`localPartFiles`), 그리고 알림(`notes`)이다. git 관리 묶음이 깔려 있으면 개인용에서 `settings.gitAsk.keptCommitAsks`도 보이고 「개인용과 회사용」의 `keptCommitAsks` 줄대로 한다.
 - 새로 부를 훅 스크립트가 원본에 없으면 `새 명령의 스크립트 없음`으로 멈춘다(`--dry-run`도 같다). 키트 폴더가 덜 받아졌다는 뜻이니 키트를 다시 받는다. 이때 설치 폴더는 하나도 바뀌지 않는다.
 - `conflictFiles`나 `unresolvedFiles`가 있으면 같은 이름의 사용자 파일이 이미 있다는 뜻이다. 파일 목록과 「업데이트」의 충돌 처리 규칙대로 어느 쪽을 살릴지 먼저 정한다. 다른 사용자의 같은 경로 파일(예: 설정 폴더의 `hooks/` 아래)을 키트가 덮을 때는 `overwritten-modified`로 나오고 옆에 백업이 남으니 처음 설치의 dry-run에서 보이고 묻는다.
 - 사용자가 진행하라고 하면 `--dry-run`만 빼고 같은 명령을 돌린다. 설정 폴더를 처음 바꾸는 순간이므로 이 확인 전에는 돌리지 않는다.
@@ -97,14 +97,15 @@ Q1 앞에 한 메시지로 알린다. 이 컴퓨터의 `~/.claude`에 바닥(설
 
 ### 4. 설치 뒤 Claude가 하는 일
 
-1. 고른 묶음의 `install.md` `## 설치 뒤` 절을 `order` 차례로 한다(예: 라우팅의 표 쓰기와 agent-meter). 회사 규칙 묶음에서 목적을 모르겠다고 답했으면 그 `install.md`의 `## 알아가기 인터뷰`를 이 단계에서 한다(설정 문서가 만들어진 뒤이고, 설정 문서에 `## 알아가기 인터뷰 (진행 중)` 절이 남아 있으면 이어 한다).
-2. **CLAUDE.md 정리.** 아래 「CLAUDE.md 정리」를 한다.
-3. **commit-msg 연결.** 아래 「commit-msg 연결」을 안내한다.
-4. **확인과 재시작.** 아래 「확인과 재시작」을 한다.
+1. **설정 문서.** 받아 둔 호칭, 선택지 받는 꼴, 답할 언어로 `<kit-setup> settings-init --name "<호칭>" --choice 창|본문 --lang ko`를 돌린다. 호칭을 주면 설정의 `decisionWords`와 `personalMarkers`에도 함께 더해진다. 설정 문서를 사용자 `CLAUDE.md`가 불러오게 하는 줄(`@USER_SETTINGS.md`)은 보이고 묻고 백업한 뒤 더한다. 이미 있으면 건너뛰고, 거절해도 설정 문서는 만든다(`## 값`은 훅이 직접 읽는다). `## 목적`은 비어 있으니 사용자가 원하면 직접 적는 칸이라고 알리고, `## 올릴 것`은 기본값 네 줄이 들어 있으니 원문을 보이고 다르면 고치라고 알린다(회사 규칙 묶음이 깔려 있으면 두 칸은 그 묶음의 질문이 채운다).
+2. **묶음의 설치 뒤.** 고른 묶음의 `install.md` `## 설치 뒤` 절을 `order` 차례로 한다(예: 라우팅의 표 쓰기와 agent-meter, 안전장치의 답 넣기). 설정 문서에 칸을 더하는 묶음이 있어 1번 뒤에 한다.
+3. **CLAUDE.md 정리.** 아래 「CLAUDE.md 정리」를 한다.
+4. **commit-msg 연결.** 아래 「commit-msg 연결」을 안내한다.
+5. **확인과 재시작.** 아래 「확인과 재시작」을 한다.
 
 ### commit-msg 연결
 
-바닥이 `commit-msg`와 `pre-commit` 이어 부르는 장치(`subagent-system/hooks/git/`)를 늘 깐다. 이 장치는 묶음이 더한 검사 조각을 차례로 부르고 이어서 저장소 자체의 `.githooks/<훅>`을 부른다. 조각을 못 불러오거나 던지면 커밋을 막고, node가 없으면 키트 검사만 건너뛰고 저장소 자체 훅은 돈다.
+바닥이 `commit-msg`와 `pre-commit` 이어 부르는 장치(`subagent-system/hooks/git/`)를 늘 깐다. 이 장치는 묶음이 더한 검사 조각을 차례로 부르고 이어서 저장소 자체의 `.githooks/<훅>`을 부른다. git 관리와 피드백 루프 묶음을 깔지 않았으면 도는 것은 옮기거나 지운 파일의 옛 경로가 남았는지 보는 라우팅의 검사뿐이니, 그 검사가 필요한 저장소에만 건다. 조각을 못 불러오거나 던지면 커밋을 막고, node가 없으면 키트 검사만 건너뛰고 저장소 자체 훅은 돈다.
 
 - 저장소마다 `git -C <저장소 폴더> config --local core.hooksPath "$HOME/.claude/subagent-system/hooks/git"`를 걸어야 켜진다. 전역으로는 걸지 않는다. `commitCheck`가 막기일 때 결과의 `commitMsgHook.command`가 이 명령이다. `commitCheck`가 `off`인 설치는 결과에 이 명령이 없으니 위 명령을 사용자가 고른 저장소용으로 안내한다.
 - 걸기 전에 그 저장소의 `git -C <저장소> config --get core.hooksPath`와 `.git/hooks`의 `.sample` 아닌 파일을 본다. 있으면 「걸면 그 훅들이 돌지 않는다」를 보이고 걸지 묻고, 이미 `core.hooksPath`가 있는 저장소에는 걸지 않기를 권한다. 제거 때 `--unset`으로 풀어도 옛 값은 돌아오지 않기 때문이다. 개인용과 회사용 모두 같다.
@@ -117,11 +118,11 @@ Q1 앞에 한 메시지로 알린다. 이 컴퓨터의 `~/.claude`에 바닥(설
 node "$HOME/.claude/subagent-system/scripts/claudeMdTidy.js" --model <지금 세션의 모델 ID>
 ```
 
-- 출력은 파일을 쓰지 않는다. `zones`는 옛 키트 구역 표시, `zoneEdits`는 「구역:」 줄, `lines`는 줄마다 정책과 방법 후보, `loaded`는 늘 읽히는 줄 수와 정리를 물을지(`target`, `reason`), `opus55`는 Opus 5.5일 때 지울 후보, `backupPath`는 고치기 전 백업 경로다.
+- 출력은 파일을 쓰지 않는다. `zones`는 옛 키트 구역 표시, `zoneEdits`는 「구역:」 줄, `lines`는 줄마다 정책과 방법 후보, `loaded`는 늘 읽히는 줄 수와 정리를 물을지(`target`, `reason`), `modelAdvice`는 Opus 5.5나 5.6일 때 지울 후보, `backupPath`는 고치기 전 백업 경로다.
 - 기준은 늘 읽히는 줄(`CLAUDE.md`, `@`로 불러온 파일, `paths`가 없는 `rules/`)의 합 80줄이다. 한 파일의 줄 수가 아니라 합이다. `config.json`의 `claudeMdLimitLines`로 바꾸고, 명령에 `--limit`을 주지 않으면 이 키를 읽는다.
 - 정리를 물을지는 설치, 업데이트, 회고가 같은 판정(`claudeMdTidy.js`의 `claudeMdVerdict`)으로 가른다. 합이 기준을 넘고, 사용자가 정리를 마다하며 `config.json`의 `claudeMdKeptLines`에 남긴 줄 수가 없거나 그 줄 수보다 20줄 넘게 늘었을 때만 묻는다(`tidyTarget`). 까닭: 마다한 사용자에게 같은 정리가 업데이트와 회고마다 되풀이되지 않게 하려는 것이다.
 - 근거는 공식 memory 문서(https://code.claude.com/docs/en/memory)다. 파일을 짧게 두라고 권하고 한 파일 200줄을 넘기면 지켜지는 정도가 떨어지며 `@`로 불러온 파일도 통째로 읽힌다고 한다.
-- 모델별 권고는 Opus 5.5 글(https://claude.dev/blog/getting-the-most-out-of-opus-5-5/)에서 나온다. 지금 모델 ID에 `claude-opus-5-5`가 없으면 그 권고는 쓰지 않고 그 모델의 같은 종류 공식 글을 보라고 알린다.
+- 모델별 권고는 Opus 5.5 글(https://claude.dev/blog/getting-the-most-out-of-opus-5-5/)과 Opus 5.6 글(https://claude.dev/blog/getting-the-most-out-of-opus-5-6/)에서 나온다. 5.6에도 5.5 권고를 쓰는 것은 공식 프롬프트 안내가 5.5에서 쓰던 프롬프트를 그대로 두고 달라진 것만 고치라고 해서다. 지금 모델 ID에 `claude-opus-5-5`나 `claude-opus-5-6`이 없으면 그 권고는 쓰지 않고 그 모델의 같은 종류 공식 글을 보라고 알린다.
 - 권고 목록을 먼저 한 번에 보이고(해당 줄 위치, 줄 수, 근거 주소), 권고마다 하나씩 `권고 1/N`으로 묻는다. 줄을 줄이거나 옮기면 고친 뒤 문장 원문을 보인다.
 - 줄 수가 기준을 넘는다는 것만으로는 권고가 아니다. 줄이는 방법은 아래 권고들로 묻는다.
 
@@ -131,7 +132,7 @@ node "$HOME/.claude/subagent-system/scripts/claudeMdTidy.js" --model <지금 세
 - 정책과 방법 가르기: 정책(목적, 우선순위, 사용자에게 올릴 것)은 `CLAUDE.md`에 둔다. 절차와 도구 사용법은 스킬로, 특정 파일에서만 필요한 규칙은 `paths`가 있는 `rules/<이름>.md`로 옮긴다. 가르지 못한 줄은 `mixed`나 `unknown`으로 묻는다.
 - 늘 필요하지 않은 내용을 `@`로 불러오지 않는다. 가끔 보는 참고는 별도 문서로 빼고 `CLAUDE.md`에는 「~할 때 `<경로>`를 읽는다」 한 줄만 남긴다. `@`는 세션 시작 때 본문을 통째로 읽기 때문이다.
 - 모순이거나 같은 말을 되풀이하는 줄은 합치거나 지운다. `CLAUDE.md`에 목표가 있으면 그 목표에 맞는 쪽을 근거로 권하고, 없거나 못 가르면 두 줄이 막으려는 것을 보이고 추천 없이 묻는다.
-- Opus 5.5일 때만: `opus55.lines`의 「think hard」 같은 줄은 지운다. `company.rec-ambiguity`를 안 넣었으면 입력이 필요 없는 단계는 멈추지 않고 이어 가는 규칙을, `company.rec-report`를 안 넣었으면 보고 형식 규칙을 「글이 권한다」로만 보인다.
+- Opus 5.5나 5.6일 때만: `modelAdvice.lines`의 「think hard」 같은 줄과, 5.6이면 「sacrifice grammar」처럼 문법을 버리라는 줄은 지운다. 5.6은 확인을 더 많이 해 일이 길어질 수 있어, 시험 범위를 정한 줄이 없으면 「바꾼 것의 시험은 한 번, 전체는 끝에 한 번」을 「글이 권한다」로만 보인다. 입력이 필요 없는 단계는 멈추지 않고 이어 가는 규칙과 보고 형식 규칙이 없으면(회사 규칙 묶음이 깔려 있으면 그 규칙까지 보고) 「글이 권한다」로만 보인다.
 
 고치기 전에 `backupPath`가 가리키는 이름으로 `<kit-setup> --backup-file "$HOME/.claude/CLAUDE.md" claude-md`를 돌린다. 묻기를 마치면(전부 마다했거나 일부만 고쳤어도) `<kit-setup> claude-md-done`을 돌린다.
 이 명령은 늘 읽히는 줄의 합이 아직 기준을 넘으면 그 합을 `config.json`의 `claudeMdKeptLines`에 남겨 업데이트와 회고가 같은 제안을 되풀이하지 않게 하고, 이하이면 그 키를 지운다.
@@ -139,7 +140,7 @@ node "$HOME/.claude/subagent-system/scripts/claudeMdTidy.js" --model <지금 세
 ### 확인과 재시작
 
 - 고른 묶음의 `install.md` `## 확인` 절을 `order` 차례로 한다.
-- `<kit-setup> diff`가 `same`이 아닌 파일 없이 나오고, `hookRegistrations`(훅 등록 차이)가 비어 있다.
+- `<kit-setup> diff`의 차이는 설치 값 자리(맞춘 표에 따른 정의 description, 체크리스트의 「이 설치에서 더한 줄」)뿐이고, `hookRegistrations`(훅 등록 차이)가 비어 있다. 업데이트 뒤에는 사용자가 고친 줄과 남긴 옛 파일(`orphansLeft`)도 차이로 나온다.
 - 시험은 `cd "$HOME/.claude/subagent-system/scripts" && SUBAGENT_RECORDS_DIR=<임시 폴더> node --test --test-reporter=dot tests/*.test.js; echo "EXIT=$?"`로 돌려 `EXIT=0`이어야 한다. 임시 폴더를 쓰면 실제 사용 기록을 건드리지 않는다.
   - `dot`은 통과를 점 하나로 찍어 출력이 작고 실패하면 실패한 시험 이름과 오류가 끝에 나온다. 기본 출력은 시험 하나마다 한 줄이라 설치와 업데이트마다 메인 입력이 약 3만 토큰씩 늘어서다.
   - 고르지 않은 묶음의 시험은 설치본에 없다.
@@ -166,7 +167,7 @@ node "$HOME/.claude/subagent-system/scripts/claudeMdTidy.js" --model <지금 세
 이 설치에서 고정 파일을 원본과 다르게 커밋하면 pre-commit이 막는다. 한 번 건너뛰려면 `KIT_DRIFT_SKIP=1`을 붙여 커밋한다.
 
 1. 전제 확인을 한다. 다른 세션이 서브에이전트를 돌리고 있으면 끝날 때까지 기다리자고 한다. 기록 파일을 여러 세션이 동시에 쓰기 때문이다.
-2. `<kit-setup> update --dry-run`을 돌려 보인다. `fromVersion`에서 `toVersion` 사이 `CHANGES.md` 항목을 함께 보인다.
+2. `<kit-setup> update --dry-run`을 돌려 보인다. 설치본에 있는 옛 스크립트로 돌리지 않는다(옛 판은 새 키트가 남기라고 적은 파일을 알아보지 못해 지운다). `fromVersion`에서 `toVersion` 사이 `CHANGES.md` 항목을 함께 보인다.
    파일 수(`counts`), 충돌 파일(`conflictFiles`), 사용자가 고쳐 키트 것으로 덮일 스크립트와 훅(`files`의 `overwritten-modified`), 키트에 새로 생긴 묶음과 고를 항목(`newBundles`, `newOptions`), 지워질 파일(`orphansRemoved`), 공개판처럼 묶음 일부만 든 키트라 지우지 않고 남길 파일(`orphansLeft`), 이름표 없는 사용자 훅이 아직 불러 지우지 않은 파일(`keptForUserHooks`, 그 훅을 고치거나 빼면 다음 업데이트가 지움), 바뀔 훅 등록(`settings.hooks`)을 짚는다. 남길 파일은 파일 이름 목록을 사용자에게 그대로 보이고, 쓰지 않으면 설정 폴더에서 지우면 된다고 알린다(더는 갱신되지 않는 옛 판이다). 내용은 같고 git 훅의 실행 권한만 빠졌던 파일은 `files`에 `execRestored`로 나오며 권한만 되살린 것이다. 설치본이 키트보다 새로우면 거절하고 `--allow-older`로만 덮는다.
    - `needsProfile`이 `true`이고 종료 코드가 2이면 `config.json`에 `profile`이 없는 업데이트 전 설치본이라 `update`가 파일을 하나도 바꾸지 않고 멈춘 것이다. 짐작해 채우지 않는 까닭은 「개인용과 회사용」에 있다. Q1의 표를 보이고 사용자에게 개인용인지 회사용인지 고르게 한 뒤 `<kit-setup> set-profile personal|company`를 돌리고 `update --dry-run`을 다시 돌린다. `set-profile`이 바꾸는 것은 `profile`, 이전 profile의 기본값 그대로인 `retroMode`, 회사용으로 갈 때의 `retroWriteAllow`(켜져 있으면 끄고 훅 등록도 뺌), 설정 문서의 사용 방식 줄뿐이다. 그 밖의 권한과 보호 스위치는 값이 새 profile의 기본값과 달라도 바꾸지 않고 `notes`로 알린다.
 3. 사용자가 진행하라고 하면 `<kit-setup> update`를 돌린다. 고친 파일 옆에 `.bak-update-…` 백업이 남는다(그 파일이 git 저장소의 추적 파일이고 변경이 없으면 git이 되돌릴 길이라 만들지 않고, 같은 파일의 앞 백업은 휴지통으로 옮겨 가장 새것 하나만 남는다). 사용자 파일(`user-file`)은 건드리지 않았다고 `notes`로 알린다. `config.json`의 사용자 값과 고르지 않은 묶음은 건드리지 않고, 묶음의 사용자 파일을 다루는 법은 그 묶음 `install.md`의 `## 업데이트`에 있다. `permissions.ask`는 줄이지 않고, `--git-ask`를 줄 때만 없는 항목을 더한다.
@@ -191,9 +192,9 @@ node "$HOME/.claude/subagent-system/scripts/claudeMdTidy.js" --model <지금 세
 
 ## 개인용과 회사용
 
-`profile` 하나가 아래 판정을 모두 정하고, 판정을 따로 바꾸는 설정 키는 없다. 질문을 하나로 줄여 설치 질문이 늘지 않게 하고, 문서의 「개인용은, 회사용은」과 동작이 갈리지 않게 하려는 것이다. 따로 바꾸는 키는 `retroMode`, `retroWriteAllow`, `commitCheck`뿐이고 표에서 (키)로 적는다. 이 키들은 없으면 안전한 쪽으로 읽힌다: `retroMode`는 `ask`, `retroWriteAllow`는 허용 안 함, `commitCheck`는 검사다. `install`과 `update`가 빠진 키를 채울 때는 `retroMode`는 `profile`의 기본값이고, `retroWriteAllow`는 처음 설치의 개인용만 true이며 업데이트는 false이고, `commitCheck`는 처음 설치는 `profile`의 기본값이며 업데이트는 `block`(지금 동작을 지킴)이다.
+`profile` 하나가 아래 판정을 모두 정하고, 판정을 따로 바꾸는 설정 키는 없다. 질문을 하나로 줄여 설치 질문이 늘지 않게 하고, 문서의 「개인용은, 회사용은」과 동작이 갈리지 않게 하려는 것이다. 따로 바꾸는 키는 `retroMode`, `retroWriteAllow`, `commitCheck`뿐이고 표에서 (키)로 적는다. 이 밖에 `checkModes`(`{"<판정 이름>": "block"|"alert"|"log"}`)는 무엇을 묻는지가 아니라 점검 훅의 판정마다 막을지(block), 막지 않고 알리기만 할지(alert), 기록에만 셀지(log)를 고르는 시험 값이라 `install`과 `update`가 채우지 않고 사용자가 직접 두며, 키나 이름이 없으면 막는다. 이 키들은 없으면 안전한 쪽으로 읽힌다: `retroMode`는 `ask`, `retroWriteAllow`는 허용 안 함, `commitCheck`는 검사다. `install`과 `update`가 빠진 키를 채울 때는 `retroMode`는 `profile`의 기본값이고, `retroWriteAllow`는 처음 설치의 개인용만 true이며 업데이트는 false이고, `commitCheck`는 처음 설치는 `profile`의 기본값이며 업데이트는 `block`(지금 동작을 지킴)이다.
 
-표는 바닥 몫(아래)과 묶음 몫(고른 묶음 `install.md`의 `## 개인용과 회사용 행`)을 합친 것이다. 라우팅 묶음의 회고와 쓰기 허용 행, git 관리 묶음의 `commitCheck`와 git 확인 창 행이 묶음 쪽에 있다.
+표는 바닥 몫(아래)과 묶음 몫(고른 묶음 `install.md`의 `## 개인용과 회사용 행`)을 합친 것이다. 라우팅 묶음의 회고와 쓰기 허용 행이 묶음 쪽에 있고, git 관리 묶음이 깔려 있으면 `commitCheck`와 git 확인 창 행도 묶음 쪽에 있다.
 
 | 하는 일(키) | 개인용 | 회사용 |
 |:---|:---|:---|
@@ -205,7 +206,7 @@ node "$HOME/.claude/subagent-system/scripts/claudeMdTidy.js" --model <지금 세
 - 원칙은 「명령은 보호를 느슨하게 바꾸지 않는다」이다. 권한과 보호 스위치(`retroWriteAllow`, `commitCheck`, 이 둘이 거는 훅)는 키트의 어떤 명령(`install`, `update`, `set-profile`, `--config-unset`)도 느슨한 쪽으로 바꾸지 않는다. 푸는 것은 사용자가 답한 뒤 `--config-set`으로만 하고, `retroWriteAllow`는 그때 `settings.json`의 훅 등록도 함께 맞춘다(`--config-unset`은 훅 등록을 뺀다). 조이는 쪽은 명령이 하고 `notes`로 알린다: 회사용으로 가는 `set-profile company`와 VERSION이 없는 끊긴 설치를 다른 profile로 다시 돌린 `install`은 `retroWriteAllow`를 끄고 훅 등록을 빼며 `retroMode`를 `ask`로 한다. 개인용으로 갈 때와 `commitCheck`(사용자 커밋에 걸리는 장치)는 두고 `notes`로 알린다. 키가 없으면 위 안전한 쪽으로 본다. 까닭: 보호를 푸는 것은 사용자 승인 몫이고 조이는 것은 승인이 필요 없는데, 둘을 가르지 않고 조합마다 따로 막으면 조합 막음이 회차마다 새로 나왔다.
 - 두 쪽 같은 것: 사용자 커밋에 걸리는 커밋 메시지 검사를 푸는 것은 늘 승인(사용자 작업에 걸리는 장치라서), 새 외부 모델과 유료 도구도 늘 승인(돈이 나가서). `commitCheck`가 키를 비워 둔 설치(깨진 경우)는 늘 검사다.
 - 남는 키 하나만 바꾸려면 `<kit-setup> --config-set "$HOME/.claude/subagent-system/config.json" <키> <JSON 값>`이고, `set-profile`은 `retroMode`와 회사용으로 갈 때의 `retroWriteAllow`만 따라 바꾼다.
-- 개인용인데 전역 `permissions.ask`에 commit, merge, rebase, push 확인이 남아 있으면 `update`와 개인용으로 가는 `set-profile`의 출력에서 `settings.gitAsk.keptCommitAsks`가 비어 있지 않게 나온다(처음부터 전역에 둔 경우와 회사용에서 바꾼 경우 모두. `set-profile`은 보기만 하고 `settings.json`을 쓰지 않는다). 그 목록을 보이고, 남기면 프로젝트별 허용이 이 확인을 이기지 못한다는 까닭(`git-work` 스킬이 깔려 있으면 그 `PROJECT_PERMISSIONS.md`)과 함께 뺄지 묻는다. 빼기로 하면 `<kit-setup> --backup-file "$HOME/.claude/settings.json" git-ask`로 백업한 뒤 고른 항목만 `permissions.ask`에서 빼고 `--check-json`으로 읽히는지 본다. 키트 스크립트는 이 항목을 빼지 않는다. 사용자 `settings.json`의 확인 창을 사용자 몰래 줄이지 않으려는 것이다.
+- git 관리 묶음이 깔려 있으면, 개인용인데 전역 `permissions.ask`에 commit, merge, rebase, push 확인이 남아 있을 때 `update`와 개인용으로 가는 `set-profile`의 출력에서 `settings.gitAsk.keptCommitAsks`가 비어 있지 않게 나온다(처음부터 전역에 둔 경우와 회사용에서 바꾼 경우 모두. `set-profile`은 보기만 하고 `settings.json`을 쓰지 않는다). 그 목록을 보이고, 남기면 프로젝트별 허용이 이 확인을 이기지 못한다는 까닭(`git-work` 스킬이 깔려 있으면 그 `PROJECT_PERMISSIONS.md`)과 함께 뺄지 묻는다. 빼기로 하면 `<kit-setup> --backup-file "$HOME/.claude/settings.json" git-ask`로 백업한 뒤 고른 항목만 `permissions.ask`에서 빼고 `--check-json`으로 읽히는지 본다. 키트 스크립트는 이 항목을 빼지 않는다. 사용자 `settings.json`의 확인 창을 사용자 몰래 줄이지 않으려는 것이다.
 - 어느 쪽이든 사용자 `CLAUDE.md`와 프로젝트 규칙이 먼저이고 키트 규칙은 그 아래에 놓인다.
 
 ## 제거
@@ -215,7 +216,7 @@ node "$HOME/.claude/subagent-system/scripts/claudeMdTidy.js" --model <지금 세
 
 ### 서브에이전트 체계
 
-1. 기록을 어떻게 할지 묻는다. `records/`는 묶음이 쌓은 기록(사용 기록, 비용 기록, 회고 잠금, 속도 기록, 고침 기록 등)이 든 폴더다. `<kit-setup> where`가 찍는 경로의 파일 목록과 줄 수를 보인다.
+1. 기록을 어떻게 할지 묻는다. `records/`는 묶음이 쌓은 기록(사용 기록, 비용 기록, 회고 잠금, 속도 기록, 고침 기록 등)이 든 폴더다. `<kit-setup> where`가 찍는 경로의 파일 목록과 줄 수를 보인다. 둘째 줄이 나오면 환경 변수 `SUBAGENT_RECORDS_DIR`로 옮긴 폴더이고 `uninstall`이 건드리지 않으니, 그 폴더를 어떻게 할지는 따로 묻는다.
    - a. 남긴다(`--records keep`) b. 지운다(`--records delete`) c. 다른 경로로 옮긴다(`--records <경로>`, 그 경로가 이미 있으면 거절된다).
 2. `<kit-setup> uninstall --records <답> --dry-run`을 돌려 지울 것과 남길 것을 보이고 승인을 받아 `--dry-run`만 빼고 돌린다. 결과는 이렇게 읽는다.
    - `removed`: 키트가 놓은 그대로여서 지운 파일(훅, 정의, 규칙, 스킬, 스크립트, 문서).
@@ -228,7 +229,7 @@ node "$HOME/.claude/subagent-system/scripts/claudeMdTidy.js" --model <지금 세
    - 고친 `settings.json`은 `--check-json`으로 읽어 본다. 현재 프로젝트의 `.claude/settings.json`에 같은 훅 명령이 있으면 보이고 지울지 묻는다.
    - 사용자 `CLAUDE.md`의 옛 키트 구역과 「구역:」 줄은 「CLAUDE.md 정리」처럼 줄을 보이고 지울지 묻는다. 표시가 없으면 줄을 마음대로 고르지 않고 사용자가 고른 줄만 지운다.
    - 정의나 스킬이 설치 전 사용자 파일을 덮은 적이 있으면 `agents/*.md.bak-install-…`가 남아 있다. 되돌릴지 파일마다 묻는다.
-   - 설정 폴더의 승인 창 기록 `permission-asks.jsonl`과 사용자 설정 문서 `USER_SETTINGS.md`는 kit-setup이 지우지 않는다(`notes`에 나온다). 지울지는 사용자가 정한다.
+   - 설정 폴더의 승인 창 기록 `permission-asks.jsonl`과 사용자 설정 문서 `USER_SETTINGS.md`는 kit-setup이 지우지 않는다(있으면 `notes`에 나온다). 지울지는 사용자가 정한다.
    - commit-msg 연결을 건 저장소가 있는지 묻고, 있으면 저장소마다 `git -C <저장소> config --local --unset core.hooksPath`를 돌릴지 묻는다. 걸어 둔 채면 훅 파일이 지워져 그 저장소의 커밋 훅이 아무것도 돌지 않는다.
 4. 열린 세션이 지운 정의를 들고 있을 수 있어 Claude Code를 다시 열고 새 세션에서 정의 목록에 키트 정의가 안 보이는지 확인하게 한다.
 

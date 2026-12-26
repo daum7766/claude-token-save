@@ -1,5 +1,5 @@
 // 설치 바닥(빈 폴더에 깔기, 묶음 더하기와 빼기, 갱신, 제거)을 실제 키트 원본으로 끝까지 돌려 본다.
-// 시험 이름의 U5-n은 설치 바닥 설계 9.4의 번호다. 장치 이름은 지어낸 것(demo-local, demo-guard)만 쓴다.
+// 장치 이름은 지어낸 것(demo-local, demo-guard)만 쓴다.
 // 키트 원본에서만 돈다(설치본 배치에는 bundles 폴더가 없다). 원본은 임시 git 저장소로 복사해 쓰므로 작업 폴더의 커밋 여부와 상관없다.
 
 import { describe, it, before } from 'node:test';
@@ -23,7 +23,6 @@ const KIT_SETUP = path.join(SCRIPTS, 'kit-setup.js');
 const KIT_SRC = path.resolve(HERE, '..', '..', '..');
 const HAS_GIT = spawnSync('git', ['--version']).status === 0;
 const SKIP = !HAS_GIT ? 'git이 없음' : !fs.existsSync(path.join(KIT_SRC, 'bundles', 'base', 'bundle.json')) ? '설치본 배치라 키트 원본이 없음' : false;
-const FIXTURE = SKIP ? null : JSON.parse(fs.readFileSync(path.join(HERE, 'fixtures', 'entries-caa02fe.json'), 'utf8'));
 
 const tmp = (name) => fs.mkdtempSync(path.join(os.tmpdir(), `install-base-${name}-`));
 const put = (root, rel, text = 'x\n') => {
@@ -141,7 +140,7 @@ describe('설치 바닥 빈 폴더 설치', { skip: SKIP }, () => {
     setupJson(sharedBase, ['install', '--kit', kit, '--profile', 'personal', '--bundles', 'none', '--options', 'none']);
   });
 
-  it('U5-1 바닥만 깔면 바닥 파일만 놓이고, 등록은 ask-log 하나, 기록에는 base만 남으며, 이어 쓰는 명령이 모두 성공하고, 설치본 시험 전체가 실패 0이다', { timeout: 300000 }, async () => {
+  it('바닥만 깔면 바닥 파일만 놓이고, 등록은 ask-log 하나, 기록에는 base만 남으며, 이어 쓰는 명령이 모두 성공하고, 설치본 시험 전체가 실패 0이다', { timeout: 300000 }, async () => {
     const cfg = sharedBase;
     const defs = KIT_DEFS();
     const baseKeys = entriesFor(defs, { bundles: [], options: [] }).map((e) => e.key);
@@ -177,7 +176,7 @@ describe('설치 바닥 빈 폴더 설치', { skip: SKIP }, () => {
     assertSuiteClean('바닥만', await runInstalledSuite(cfg));
   });
 
-  it('U5-2 고를 수 있는 묶음을 하나씩 깔면 그 묶음 파일만 놓이고, 설치본 시험 전체가 실패 0이며, 훅이 견본 입력에 종료 0이다', { timeout: 900000 }, async () => {
+  it('고를 수 있는 묶음을 하나씩 깔면 그 묶음 파일만 놓이고, 설치본 시험 전체가 실패 0이며, 훅이 견본 입력에 종료 0이다', { timeout: 900000 }, async () => {
     const defs = KIT_DEFS();
     const baseKeys = new Set(entriesFor(defs, { bundles: [], options: [] }).map((e) => e.key));
     const installs = new Map();
@@ -212,7 +211,7 @@ describe('설치 바닥 빈 폴더 설치', { skip: SKIP }, () => {
     for (const [bundle, cfg] of installs) assert.deepEqual(danglingDocPaths(cfg, bundle, defs), [], `${bundle}만 깐 설치에서 끊기는 가리킴`);
   });
 
-  it('U5-3 모든 묶음과 기본 항목을 깔면 옛 설치 목록(caa02fe)의 파일이 모두 놓이고 훅 등록이 정의와 같으며, 설치본 시험 전체가 실패 0이다', { timeout: 600000, skip: partialKit() }, async () => {
+  it('모든 묶음과 기본 항목을 깔면 정의가 말하는 파일이 모두 놓이고 훅 등록이 정의와 같으며, 설치본 시험 전체가 실패 0이다', { timeout: 600000, skip: partialKit() }, async () => {
     const cfg = tmp('all');
     setupJson(cfg, ['install', '--kit', kit, '--profile', 'personal', '--bundles', 'all', '--options', 'default']);
     const defs = KIT_DEFS();
@@ -222,13 +221,6 @@ describe('설치 바닥 빈 폴더 설치', { skip: SKIP }, () => {
     for (const e of installed) {
       assert.ok(exists(cfg, e.key), e.key);
       assert.equal(Boolean(fs.statSync(path.join(cfg, ...e.key.split('/'))).mode & 0o111), Boolean(e.exec), `${e.key} 실행 권한`);
-    }
-    // 고르지 않은 항목의 파일만 빠지고, 옛 설치 목록의 나머지는 모두 놓였다.
-    const installedKeys = new Set(installed.map((e) => e.key));
-    const unchosen = new Set(entriesFor(defs, { bundles: ALL_BUNDLES(), options: optionIds(defs) }).map((e) => e.key).filter((k) => !installedKeys.has(k)));
-    for (const f of FIXTURE.all) {
-      if (f.key.startsWith('subagent-system/scripts/tests/fixtures/') || unchosen.has(f.key)) continue;
-      assert.ok(exists(cfg, f.key), `옛 설치 목록의 ${f.key}`);
     }
     const config = getJson(cfg, 'subagent-system/config.json');
     assert.deepEqual(tagsOf(cfg), definedTags(defs, config, ALL_BUNDLES()));
@@ -240,7 +232,7 @@ describe('설치 바닥 빈 폴더 설치', { skip: SKIP }, () => {
 // 깔린 문서(.md)가 `~/.claude/...` 꼴로 가리키는 경로 가운데 설치에 없는데 변명도 없는 것을 `파일:줄 경로`로 모은다(설치본의 경로는 설정 폴더 절대 경로로 바뀌어 있다).
 // 변명은 둘이다. 같은 줄에서 경로 앞에 「깔려 있으면」 「있으면」 「없으면」 같은 조건이 있거나 경로 바로 뒤에 「가 있으면」이 있는 것, 그 경로가 이 묶음의 uses가 가리키는 묶음의 파일인 것.
 // 쓰는 쪽 묶음이 실행 중에 만드는 파일(제안 목록)은 만드는 묶음이 깔렸을 때만 변명 없이 통한다. 까닭: 묶음 하나만 깔면 약하게 기대는 문서가 없는 파일을 읽으라고 해 끊겼다.
-const RUNTIME_CREATED = { 'docs/PROPOSALS.md': 'routing' };
+const RUNTIME_CREATED = { 'docs/PROPOSALS.md': 'routing', 'subagent-system/records/system-check': 'routing' };
 const CONDITION_BEFORE = /(깔려 있으면|깔렸으면|있으면|없으면|있는 경우|없는 경우)/;
 function danglingDocPaths(cfg, bundle, defs) {
   const owner = new Map(entriesFor(defs, { bundles: ALL_BUNDLES(), options: optionIds(defs) }).map((e) => [e.key, e.bundle]));
@@ -305,7 +297,7 @@ describe('로컬 조각이 있는 설치', { skip: SKIP }, () => {
     return cfg;
   };
 
-  it('U5-4 먼저 둔 로컬 조각의 훅이 이름표 꼴로 걸리고, 그 파일은 그대로이며 키트 기록에 들지 않는다', () => {
+  it('먼저 둔 로컬 조각의 훅이 이름표 꼴로 걸리고, 그 파일은 그대로이며 키트 기록에 들지 않는다', () => {
     const cfg = installWithDemo();
     assert.ok(demoRegistered(cfg), tagsOf(cfg).join('\n'));
     assert.ok(demoLocked(cfg));
@@ -314,7 +306,7 @@ describe('로컬 조각이 있는 설치', { skip: SKIP }, () => {
     assert.equal(JSON.stringify(getJson(cfg, 'subagent-system/config.json').kitFileHashes ?? {}).includes('demo-guard'), false);
   });
 
-  it('U5-5 update, sync, 묶음 빼기와 더하기, 사용 방식 바꾸기를 거쳐도 로컬 조각의 등록과 기록이 남고, 두 번째 update는 바꿀 것이 없다', { timeout: 300000, skip: missingBundles('work-git') }, () => {
+  it('update, sync, 묶음 빼기와 더하기, 사용 방식 바꾸기를 거쳐도 로컬 조각의 등록과 기록이 남고, 두 번째 update는 바꿀 것이 없다', { timeout: 300000, skip: missingBundles('work-git') }, () => {
     const cfg = installWithDemo();
     const stays = (label) => {
       assert.ok(demoRegistered(cfg), `${label}: 등록`);
@@ -342,7 +334,7 @@ describe('로컬 조각이 있는 설치', { skip: SKIP }, () => {
     assert.deepEqual(second.settings.hooks.removed, []);
   });
 
-  it('U5-16 설치본의 kit-setup.js도 kitSourcePath가 있으면 그 원본의 정의로 source-of와 bundles를 답하고, 없으면 원본을 모른다고 멈춘다', () => {
+  it('설치본의 kit-setup.js도 kitSourcePath가 있으면 그 원본의 정의로 source-of와 bundles를 답하고, 없으면 원본을 모른다고 멈춘다', () => {
     const cfg = installWithDemo();
     const installed = path.join(cfg, 'subagent-system', 'scripts', 'kit-setup.js');
     const run = (...args) => spawnSync(process.execPath, [installed, ...args], { env: { ...cleanEnv(), CLAUDE_CONFIG_DIR: cfg }, encoding: 'utf8' });
@@ -366,7 +358,7 @@ describe('로컬 조각이 있는 설치', { skip: SKIP }, () => {
     assert.notEqual(run('source-of', 'subagent-system/scripts/kitMerge.js').status, 0);
   });
 
-  it('U5-18 unowned는 키트 원본을 몰라도 키트 조각과 로컬 조각에 들지 않은 방법 파일만 찍고, --mark 뒤에는 새로 생긴 것만 새것으로 찍는다', () => {
+  it('unowned는 키트 원본을 몰라도 키트 조각과 로컬 조각에 들지 않은 방법 파일만 찍고, --mark 뒤에는 새로 생긴 것만 새것으로 찍는다', () => {
     const cfg = installWithDemo();
     const file = path.join(cfg, 'subagent-system', 'config.json');
     const config = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -391,7 +383,7 @@ describe('로컬 조각이 있는 설치', { skip: SKIP }, () => {
     assert.deepEqual(run().new, ['rules/my-rule.md']);
   });
 
-  it('U5-13 remove로 뺀 로컬 묶음은 update, sync, add를 거쳐도 되살아나지 않고, 다른 묶음의 로컬 조각은 그대로다', { timeout: 300000, skip: missingBundles('work-git') }, () => {
+  it('remove로 뺀 로컬 묶음은 update, sync, add를 거쳐도 되살아나지 않고, 다른 묶음의 로컬 조각은 그대로다', { timeout: 300000, skip: missingBundles('work-git') }, () => {
     const cfg = installWithDemo();
     assert.ok(demoLocked(cfg));
     setupJson(cfg, ['remove', '--bundles', 'demo-local']);
@@ -405,7 +397,7 @@ describe('로컬 조각이 있는 설치', { skip: SKIP }, () => {
     }
   });
 
-  it('U5-17 remove는 파일을 지우다 실패해도 훅 등록과 깐 상태 기록을 먼저 뺀 뒤다(도는 세션이 지워진 스크립트를 부르지 않게)', { skip: process.platform === 'win32' || process.getuid?.() === 0 ? '권한 거절을 만들 수 없음' : false }, () => {
+  it('remove는 파일을 지우다 실패해도 훅 등록과 깐 상태 기록을 먼저 뺀 뒤다(도는 세션이 지워진 스크립트를 부르지 않게)', { skip: process.platform === 'win32' || process.getuid?.() === 0 ? '권한 거절을 만들 수 없음' : false }, () => {
     const cfg = tmp('remove-order');
     setupJson(cfg, ['install', '--kit', kit, '--profile', 'personal', '--bundles', 'routing', '--options', 'none']);
     assert.ok(tagsOf(cfg).some((t) => t.startsWith('routing/')));
@@ -421,7 +413,7 @@ describe('로컬 조각이 있는 설치', { skip: SKIP }, () => {
     assert.equal(Boolean(lockOf(cfg).installed.routing), false, '깐 상태 기록이 파일 지우기보다 늦게 빠졌다');
   });
 
-  it('U5-14 settings.json은 임시 파일을 만들어 바꿔 끼우고(옛 파일의 다른 이름은 완전한 옛 글 그대로), 권한을 지키며, 임시 파일이 남지 않는다', () => {
+  it('settings.json은 임시 파일을 만들어 바꿔 끼우고(옛 파일의 다른 이름은 완전한 옛 글 그대로), 권한을 지키며, 임시 파일이 남지 않는다', () => {
     const cfg = tmp('swap');
     setupJson(cfg, ['install', '--kit', kit, '--profile', 'personal', '--bundles', 'routing', '--options', 'none']);
     const file = path.join(cfg, 'settings.json');
@@ -438,7 +430,7 @@ describe('로컬 조각이 있는 설치', { skip: SKIP }, () => {
     assert.deepEqual(fs.readdirSync(cfg).filter((f) => f.includes('.tmp-')), []);
   });
 
-  it('U5-11 제거하면 로컬 조각 장치 등록도 빼고 그 파일은 남기며 키트 등록이 0이 된다', () => {
+  it('제거하면 로컬 조각 장치 등록도 빼고 그 파일은 남기며 키트 등록이 0이 된다', () => {
     const cfg = installWithDemo();
     const out = setupJson(cfg, ['uninstall', '--records', 'keep']);
     assert.match(JSON.stringify(out), /로컬 조각 장치 등록도 뺌/);
@@ -460,7 +452,7 @@ describe('빼고 넣을 때 설치 값과 사용자 훅', { skip: SKIP }, () => 
     };
   });
 
-  it('U5-6 정의 description 줄, 체크리스트의 이 설치 줄, rates 값을 고치고 라우팅을 빼면 셋을 보관하고, 다시 더하면 되살리고 보관 항목이 0이다', { timeout: 300000 }, () => {
+  it('정의 description 줄, 체크리스트의 이 설치 줄, rates 값을 고치고 라우팅을 빼면 셋을 보관하고, 다시 더하면 되살리고 보관 항목이 0이다', { timeout: 300000 }, () => {
     const cfg = fresh();
     const agent = 'agents/opus-high.md';
     const checklist = 'subagent-system/docs/SUBAGENT_BRIEF_CHECKLIST.md';
@@ -487,7 +479,7 @@ describe('빼고 넣을 때 설치 값과 사용자 훅', { skip: SKIP }, () => 
     assert.equal(exists(cfg, 'subagent-system/kept-values.json') ? Object.keys(getJson(cfg, 'subagent-system/kept-values.json')).length : 0, 0);
   });
 
-  it('U5-7 이름표 없는 사용자 훅이 부르는 키트 파일은 묶음을 빼도 지우지 않고 알린다', () => {
+  it('이름표 없는 사용자 훅이 부르는 키트 파일은 묶음을 빼도 지우지 않고 알린다', () => {
     const cfg = fresh();
     const file = 'subagent-system/scripts/work-metrics.js';
     assert.ok(exists(cfg, file));
@@ -500,7 +492,7 @@ describe('빼고 넣을 때 설치 값과 사용자 훅', { skip: SKIP }, () => 
     assert.ok(commandsOf(cfg).some((c) => c.includes('work-metrics.js')), '사용자 훅 등록이 지워졌다');
   });
 
-  it('U5-9 회사용으로 깔면 쓰기 허용 훅이 걸리지 않고, 왜와 전제가 없는 커밋도 성공한다', () => {
+  it('회사용으로 깔면 쓰기 허용 훅이 걸리지 않고, 왜와 전제가 없는 커밋도 성공한다', () => {
     const cfg = tmp('company');
     setupJson(cfg, ['install', '--kit', kit, '--profile', 'company', '--bundles', 'all', '--options', 'default']);
     assert.equal(tagsOf(cfg).includes('routing/retro-write-allow'), false);
@@ -515,7 +507,7 @@ describe('빼고 넣을 때 설치 값과 사용자 훅', { skip: SKIP }, () => 
 // 옛 커밋이 없는 얕은 복제에서는 건너뛴다.
 const NO_OLD_COMMIT = SKIP || (spawnSync('git', ['-C', KIT_SRC, 'cat-file', '-e', 'caa02fe^{commit}']).status === 0 ? false : '옛 커밋 caa02fe가 저장소에 없음');
 describe('옛 설치에서 갱신', { skip: NO_OLD_COMMIT }, () => {
-  it('U5-8 옛 키트(caa02fe)로 깐 설치를 새 update로 갱신하면 기록을 추정하고 옛 훅 등록을 이름표 꼴로 바꾸며 이전 파일을 잃지 않는다', { timeout: 300000 }, () => {
+  it('옛 키트(caa02fe)로 깐 설치를 새 update로 갱신하면 기록을 추정하고 옛 훅 등록을 이름표 꼴로 바꾸며 이전 파일을 잃지 않는다', { timeout: 300000 }, () => {
     const oldKit = tmp('old-kit');
     const archive = spawnSync('git', ['-C', KIT_SRC, 'archive', 'caa02fe'], { encoding: 'buffer', maxBuffer: 256 * 1024 * 1024 });
     assert.equal(archive.status, 0);
@@ -549,7 +541,7 @@ describe('옛 설치에서 갱신', { skip: NO_OLD_COMMIT }, () => {
     assert.deepEqual(missing, []);
   });
 
-  it('U5-15 옛 설치가 git-work 스킬만 골랐으면 update 결과가 work-git이 둘을 함께 깐다는 것과 commit-msg 검사가 생기는 것을 알린다', { timeout: 300000 }, () => {
+  it('옛 설치가 git-work 스킬만 골랐으면 update 결과가 work-git이 둘을 함께 깐다는 것과 commit-msg 검사가 생기는 것을 알린다', { timeout: 300000 }, () => {
     const oldKit = tmp('old-kit-skill');
     const archive = spawnSync('git', ['-C', KIT_SRC, 'archive', 'caa02fe'], { encoding: 'buffer', maxBuffer: 256 * 1024 * 1024 });
     assert.equal(archive.status, 0);
@@ -604,7 +596,7 @@ describe('묶음 넣고 빼기 되풀이와 실패 경로', { skip: SKIP }, () =
     }
   });
 
-  it('U5-10 새 명령의 스크립트가 원본에 없으면 dry-run도 멈추고 설치 폴더를 바꾸지 않는다', () => {
+  it('새 명령의 스크립트가 원본에 없으면 dry-run도 멈추고 설치 폴더를 바꾸지 않는다', () => {
     const broken = makeKit();
     fs.rmSync(path.join(broken, 'subagent-system', 'hooks', 'kit-hook.cjs'));
     const part = path.join(broken, 'bundles', 'base', 'core.part.json');
@@ -620,7 +612,7 @@ describe('묶음 넣고 빼기 되풀이와 실패 경로', { skip: SKIP }, () =
     assert.deepEqual(fs.readdirSync(cfg), []);
   });
 
-  it('U5-12 새 파일 목록(NEW_FILES)이 비어 있고 정의 점검에 오류도 경고도 없다', () => {
+  it('새 파일 목록(NEW_FILES)이 비어 있고 정의 점검에 오류도 경고도 없다', () => {
     assert.deepEqual(NEW_FILES, []);
     const defs = KIT_DEFS();
     assert.deepEqual(defs.problems.map((p) => `${p.level}: ${p.msg}`), []);

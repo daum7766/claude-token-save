@@ -40,6 +40,58 @@ export function retentionDays(dir = CLAUDE_DIR) {
 // Windows 경로는 구분자가 역슬래시라 둘 다 본다.
 export const projectRoot = (cwd) => cwd.replace(/[\\/]\.claude[\\/]worktrees[\\/][^\\/]+([\\/].*)?$/, '');
 
+// 프로젝트 폴더 이름이 바뀌면 설치 값(config.json)의 projectRenames에 [{ "from": 옛 경로, "to": 새 경로 }]로 적는다.
+// 대화 기록 폴더, 메모리 폴더, 기록 줄의 프로젝트 칸은 옛 경로로 남아 있어, 새 경로로 고르는 곳이 옛 경로 몫까지 함께 읽게 하려는 것이다.
+// 이름을 여러 번 바꿨으면 짝을 이어 적는다(a→b, b→c). 짝이 고리를 이루면 거기서 멈춘다.
+const normDir = (p) => {
+  const s = String(p ?? '').trim();
+  if (!s) return '';
+  const home = s === '~' || s.startsWith('~/') ? path.join(os.homedir(), s.slice(1)) : s;
+  return home.length > 1 ? home.replace(/[\\/]+$/, '') : home;
+};
+let renameCache = null;
+export function projectRenames(file = CONFIG_FILE) {
+  if (file === CONFIG_FILE && renameCache) return renameCache;
+  let list = [];
+  try {
+    const v = JSON.parse(fs.readFileSync(file, 'utf8'))?.projectRenames;
+    if (Array.isArray(v)) list = v.map((r) => ({ from: normDir(r?.from), to: normDir(r?.to) })).filter((r) => r.from && r.to && r.from !== r.to);
+  } catch {
+    // 설정이 없거나 깨졌으면 이름 바뀜이 없는 것으로 본다.
+  }
+  if (file === CONFIG_FILE) renameCache = list;
+  return list;
+}
+// 프로젝트 경로(워크트리 꼬리를 뗀 값)를 지금 이름으로 바꾼다. 짝에 없는 경로는 그대로다.
+export function canonicalProject(p, renames = projectRenames()) {
+  let cur = projectRoot(normDir(p));
+  const seen = new Set();
+  while (cur && !seen.has(cur)) {
+    seen.add(cur);
+    const next = renames.find((r) => r.from === cur);
+    if (!next) break;
+    cur = next.to;
+  }
+  // 옛 이름으로 되돌린 고리(a→b, b→a)는 어느 쪽에서 들어와도 같은 이름이 되게, 고리 안의 가장 뒤 짝을 지금 이름으로 본다.
+  if (cur && seen.has(cur) && renames.some((r) => r.from === cur)) {
+    const last = renames.filter((r) => seen.has(r.from) && seen.has(r.to)).at(-1);
+    if (last) return last.to;
+  }
+  return cur;
+}
+// 같은 프로젝트의 모든 이름(지금 이름이 맨 앞).
+export function projectAliases(p, renames = projectRenames()) {
+  const now = canonicalProject(p, renames);
+  if (!now) return [];
+  const names = new Set([now]);
+  for (const r of renames) for (const x of [r.from, r.to]) if (canonicalProject(x, renames) === now) names.add(x);
+  return [...names];
+}
+export const sameProject = (a, b, renames = projectRenames()) => {
+  const x = canonicalProject(a, renames);
+  return x ? x === canonicalProject(b, renames) : String(a ?? '') === String(b ?? '');
+};
+
 // 기록 파일이 CRLF로 저장돼 있어도 줄 끝에 \r이 남아 마지막 열 값이 달라지지 않게 한다.
 export const LINE_BREAK = /\r?\n/;
 export function splitLines(text) {
@@ -72,19 +124,60 @@ export function sessionCwd(file) {
   return null;
 }
 
+// 파일을 통째로 한 문자열로 읽지 않고 조각으로 읽는다. 까닭: 그림과 긴 도구 결과가 쌓인 대화 기록이 700MB를 넘어
+// V8 문자열 한도(약 512MB)에 걸려 회고 추출이 통째로 멈췄다.
+const JSONL_CHUNK = 16 * 1024 * 1024;
 export function readJsonl(file) {
-  return fs
-    .readFileSync(file, 'utf8')
-    .split(LINE_BREAK)
-    .filter(Boolean)
-    .flatMap((line) => {
-      try {
-        return [JSON.parse(line)];
-      } catch {
-        return [];
+  const out = [];
+  const push = (buf) => {
+    const line = buf.toString('utf8').replace(/\r$/, '');
+    if (!line) return;
+    try {
+      out.push(JSON.parse(line));
+    } catch {
+      // 잘린 줄과 깨진 줄은 건너뛴다.
+    }
+  };
+  const fd = fs.openSync(file, 'r');
+  try {
+    const chunk = Buffer.allocUnsafe(JSONL_CHUNK);
+    let rest = [];
+    let n;
+    while ((n = fs.readSync(fd, chunk, 0, JSONL_CHUNK, null)) > 0) {
+      let start = 0;
+      for (let i = chunk.indexOf(10, 0); i !== -1 && i < n; i = chunk.indexOf(10, start)) {
+        push(Buffer.concat([...rest, chunk.subarray(start, i)]));
+        rest = [];
+        start = i + 1;
       }
-    });
+      if (start < n) rest.push(Buffer.from(chunk.subarray(start, n)));
+    }
+    if (rest.length) push(Buffer.concat(rest));
+  } finally {
+    fs.closeSync(fd);
+  }
+  return out;
 }
+
+// 서브에이전트 대화 기록은 <세션>/subagents/ 바로 아래에, Workflow가 띄운 에이전트의 것은 <세션>/subagents/workflows/<실행>/ 아래에 쌓인다.
+// 바로 아래만 보면 Workflow로 띄운 리뷰와 판정이 시간, 비용, 결과 집계에서 통째로 빠진다.
+const namesIn = (dir) => {
+  try {
+    return fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+};
+export const agentDirs = (subDir) => [subDir, ...namesIn(path.join(subDir, 'workflows')).map((run) => path.join(subDir, 'workflows', run))];
+export const agentTranscripts = (subDir) =>
+  agentDirs(subDir).flatMap((dir) => namesIn(dir).filter((f) => /^agent-.+\.jsonl$/.test(f)).map((f) => path.join(dir, f)));
+export const findAgentTranscript = (subDir, agentId) =>
+  agentDirs(subDir).map((dir) => path.join(dir, `agent-${agentId}.jsonl`)).find((f) => fs.existsSync(f)) ?? null;
+// 에이전트 기록 파일이 딸린 세션 폴더(<프로젝트 폴더>/<세션>). subagents 폴더가 없는 자리의 파일은 두 단계 위로 본다.
+export const agentSessionDir = (file) => {
+  const at = file.lastIndexOf(`${path.sep}subagents${path.sep}`);
+  return at < 0 ? path.dirname(path.dirname(file)) : file.slice(0, at);
+};
 
 // 대화 기록 폴더가 아직 없는 컴퓨터(설정 폴더만 있고 대화를 연 적이 없음)도 정상이라 빈 목록으로 돌려준다.
 export function listSessions() {

@@ -110,6 +110,38 @@ test('description에 라우팅 표의 일 이름이 있으면 일 종류 칸에 
   assert.equal(row[8], 'aaa111 표에서 찾음');
 });
 
+test('지시문 첫 말에 높임 줄이 있으면 메모 끝에 높임 까닭이 붙고, 없으면 붙지 않는다', () => {
+  const sb = sandbox();
+  writeSession(sb, '/proj/app');
+  const user = (text) => JSON.stringify({ type: 'user', message: { role: 'user', content: text } });
+  const rest = [assistant('r1', '2026-10-30T01:00:00.000Z', { input_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 1 })];
+  writeAgent(sb, 'aaa111', { description: '로그인 구현 마무리', lines: [user('목표: 로그인\n높임: 돈 계산 경계가 많다\n할 일: 단계 3'), ...rest] });
+  writeAgent(sb, 'bbb222', { description: '로그인 구현 마무리', lines: [user([{ type: 'text', text: '목표: 로그인\n할 일: 단계 4' }]), ...rest] });
+  const env = routingFile(sb);
+  runHook(sb, input(sb, 'aaa111'), env);
+  runHook(sb, input(sb, 'bbb222'), env);
+  const rows = rowsOf(sb);
+  assert.equal(rows[0][8], 'aaa111 표에서 찾음 높임: 돈 계산 경계가 많다');
+  assert.equal(rows[1][8], 'bbb222 표에서 찾음');
+});
+
+test('지시문에 올림 줄이 있으면 메모 끝에 올림 까닭이 붙는다', () => {
+  const sb = sandbox();
+  writeSession(sb, '/proj/app');
+  const lines = [JSON.stringify({ type: 'user', message: { role: 'user', content: '목표: 로그인\n올림: haiku-high 결과가 절반만 맞아 다시 보낸다' } }), assistant('r1', '2026-10-30T01:00:00.000Z', { input_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 1 })];
+  writeAgent(sb, 'aaa111', { description: '로그인 구현 마무리', lines });
+  runHook(sb, input(sb, 'aaa111'), routingFile(sb));
+  assert.equal(rowsOf(sb)[0][8], 'aaa111 표에서 찾음 올림: haiku-high 결과가 절반만 맞아 다시 보낸다');
+});
+
+test('지시문에 없는 올림도 description에 있으면 메모에 붙는다', () => {
+  const sb = sandbox();
+  writeSession(sb, '/proj/app');
+  writeAgent(sb, 'aaa111', { description: '로그인 구현 마무리 올림: haiku-high 실패' });
+  runHook(sb, input(sb, 'aaa111'), routingFile(sb));
+  assert.equal(rowsOf(sb)[0][8], 'aaa111 표에서 찾음 올림: haiku-high 실패');
+});
+
 test('description에 표에 없는 일: <이름>이 있으면 그 이름을 일 종류로 적고 메모에 표에 없는 일이 붙는다', () => {
   const sb = sandbox();
   writeSession(sb, '/proj/app');
@@ -288,4 +320,31 @@ test('시험은 실제 사용 기록 파일을 바꾸지 않는다', () => {
   runHook(sb, input(sb, 'aaa111'));
   const after = fs.existsSync(REAL_USAGE) ? fs.statSync(REAL_USAGE).size : -1;
   assert.equal(after, before);
+});
+
+test('실무자 답의 「지시에서 모자랐던 점」이 「없음」이 아니면 brief-shortfalls.tsv에 요지가 한 줄 적히고 사용 기록 메모는 그대로다', () => {
+  const sb = sandbox();
+  writeSession(sb, '/proj/app');
+  writeAgent(sb, 'aaa111');
+  const msg = '이룸: 다 고침\n\n## 지시에서 모자랐던 점\n- 계획 파일이 git 밖 docs/_temp에 있다는 것을 몰랐다.\n- vitest 설정을 워크트리 밖에서 돌려야 했다.\n';
+  runHook(sb, input(sb, 'aaa111', { last_assistant_message: msg }));
+  assert.equal(rowsOf(sb)[0][8], 'aaa111');
+  const rows = fs.readFileSync(path.join(sb.records, 'brief-shortfalls.tsv'), 'utf8').trim().split('\n').map((l) => l.split('\t'));
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0][1], '/proj/app');
+  assert.equal(rows[0][4], 'aaa111');
+  assert.match(rows[0][5], /docs\/_temp.*vitest/);
+});
+
+test('「지시에서 모자랐던 점: 없음」이나 그 줄이 없는 답은 brief-shortfalls.tsv에 적지 않는다', async () => {
+  const { briefShortfallOf } = (await import('node:module')).createRequire(import.meta.url)(HOOK);
+  assert.equal(briefShortfallOf('끝\n\n지시에서 모자랐던 점: 없음'), null);
+  assert.equal(briefShortfallOf('끝\n\n**지시에서 모자랐던 점**\n없음\n'), null);
+  assert.equal(briefShortfallOf('끝'), null);
+  assert.equal(briefShortfallOf('「지시에서 모자랐던 점」: 표의 상태를 견본 자료에 맞추라는 말이 없었다'), '표의 상태를 견본 자료에 맞추라는 말이 없었다');
+  const sb = sandbox();
+  writeSession(sb, '/proj/app');
+  writeAgent(sb, 'bbb222');
+  runHook(sb, input(sb, 'bbb222', { last_assistant_message: '끝\n\n지시에서 모자랐던 점: 없음' }));
+  assert.equal(fs.existsSync(path.join(sb.records, 'brief-shortfalls.tsv')), false);
 });

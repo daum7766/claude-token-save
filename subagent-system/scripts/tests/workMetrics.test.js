@@ -6,7 +6,11 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { loadRates, toCounts, cost } from '../subagent-usage.js';
-import { hookCensus, alwaysReadChars, outputByHook, conversationWaste, countDecisionLines, summarizeLint, summarizePairs, judge, fileItems, tooLowEstimate, highestOpus, routingSavings } from '../work-metrics.js';
+import { ROOT, missingFiles } from './fixtures/installedLayout.js';
+import { agentSessionDir, canonicalProject, projectAliases, sameProject } from '../claudeProjectPaths.js';
+import { projectTranscriptDirs } from '../deviceCensus.js';
+import { parsePairs } from '../subagentRetroHelpers.js';
+import { SYSCHECK_KEYS, syscheckNumbers, syscheckCompare, syscheckKinds, syscheckKindCompare, syscheckPrevFile, syscheckDetails, formatSyscheckDetails, syscheckTargets, hookCensus, alwaysReadChars, outputByHook, conversationWaste, countDecisionLines, countRepeatedQuestions, summarizeLint, summarizePairs, judge, fileItems, tooLowEstimate, highestOpus, routingSavings, measureWindow } from '../work-metrics.js';
 
 const SCRIPTS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = path.join(SCRIPTS, 'work-metrics.js');
@@ -34,7 +38,7 @@ function setup() {
   const run = (args, extraEnv = {}) => {
     const r = spawnSync('node', [CLI, ...args], {
       encoding: 'utf8',
-      env: { ...process.env, CLAUDE_CONFIG_DIR: claude, SUBAGENT_RECORDS_DIR: records, ...extraEnv },
+      env: { ...process.env, CLAUDE_CODE_SESSION_ID: '', CLAUDE_CONFIG_DIR: claude, SUBAGENT_RECORDS_DIR: records, ...extraEnv },
     });
     return { code: r.status, out: r.stdout, err: r.stderr };
   };
@@ -207,6 +211,19 @@ describe('예산 원장', () => {
     assert.equal(budgetRows(env)[0][COL.세션], SESSION);
   });
 
+  it('같은 프로젝트에 더 최근에 바뀐 세션이 있어도 명령을 부른 세션을 적는다', () => {
+    const env = setup();
+    scenario(env);
+    fs.writeFileSync(path.join(env.proj, `${OTHER_SESSION}.jsonl`), jsonl([prompt(0)]));
+    fs.utimesSync(path.join(env.proj, `${OTHER_SESSION}.jsonl`), new Date(Date.now() + 60000), new Date(Date.now() + 60000));
+    const start = (id, own) => env.run(['budget', 'start', '--id', id, '--tokens', '1', '--secs', '1', '--project', '/work/proj', '--at', at(100)], { CLAUDE_CODE_SESSION_ID: own });
+    assert.doesNotMatch(start('T11', SESSION).out, /짐작/);
+    assert.equal(budgetRows(env)[0][COL.세션], SESSION);
+    // 부른 세션의 대화 기록이 없으면 최근 세션으로 짐작하고 그렇다고 알린다.
+    assert.match(start('T12', '00000000-2222-3333-4444-555555555555').out, /짐작함/);
+    assert.equal(budgetRows(env)[1][COL.세션], OTHER_SESSION);
+  });
+
   it('같은 프로젝트 최근 끝난 작업 실제 토큰 중앙값의 10분의 1보다 작은 어림은 --force 없이 받지 않는다', () => {
     const env = setup();
     const head = '시각\t종류\t작업\t프로젝트\t세션\t어림 토큰\t어림 초\t실제 토큰\t실제 초\t기다린 초\t메인 토큰\t서브 토큰\t메인 비용\t서브 비용\t비용 모름\t판정\t원인';
@@ -266,6 +283,16 @@ describe('짝 시험', () => {
     assert.deepEqual({ n: g.n, bothPass: g.bothPass, onlyCheap: g.onlyCheap, onlyDear: g.onlyDear, neither: g.neither }, { n: 5, bothPass: 2, onlyCheap: 1, onlyDear: 1, neither: 1 });
     const list = env.run(['pair', 'list']);
     assert.match(list.out, /문서 검수\s+opus-medium 대 sonnet-high\s+5\s+2\s+1\s+1\s+1/);
+  });
+
+  it('두 에이전트를 주면 회고가 읽는 자리에 정의와 짝지어 남고, 빠지면 회고가 세지 않는다고 알린다', () => {
+    const env = setup();
+    const a = { name: 'opus-high', cost: 3, q: '통과' };
+    const b = { name: 'opus-medium', cost: 1, q: '모자람' };
+    assert.doesNotMatch(add(env, '코드 리뷰', a, b, ['--agent-a', 'aaa1', '--agent-b', 'bbb2']).out, /세지 않습니다/);
+    const [pair] = parsePairs(fs.readFileSync(path.join(env.records, 'pair-trials.tsv'), 'utf8'));
+    assert.deepEqual(pair, { kind: '코드 리뷰', sides: [{ def: 'opus-high', cost: 3, quality: '통과', agentId: 'aaa1' }, { def: 'opus-medium', cost: 1, quality: '모자람', agentId: 'bbb2' }] });
+    assert.match(add(env, '코드 리뷰', a, b).out, /세지 않습니다/);
   });
 
   it('품질 값이 통과, 모자람, 실패가 아니거나 두 정의가 같거나 비용이 숫자가 아니면 적지 않는다', () => {
@@ -349,6 +376,18 @@ describe('안 쓰는 매뉴얼', () => {
 });
 
 describe('사용자에게 온 질문 수', () => {
+  it('문장이 조금 바뀌어 다시 올라온 질문은 다시 올린 것으로 세고, 다른 것을 묻는 질문은 세지 않는다', () => {
+    const lines = [
+      '1. 검색 화면 견본의 쓰임새가 다음 단계로 넘어갈 만한지 정해 주세요. https://sandbox.example.com/a 에서 해 보실 수 있습니다. (올릴 것: 기획)',
+      '2. 위 안대로 제목 칸과 설명 칸을 부드럽게 내려가게 고칠지 정해 주세요. (올릴 것: 기획)',
+      '1. 검색 화면 견본이 다음 단계로 넘어갈 만큼 쓸 만한지 정해 주세요. 위 주소에서 해 보실 수 있습니다.',
+    ];
+    assert.equal(countRepeatedQuestions([lines.slice(0, 2), lines.slice(2)]), 1);
+    assert.equal(countRepeatedQuestions([[lines[0]], [lines[1]]]), 0);
+    assert.equal(countRepeatedQuestions([[lines[0], lines[2]]]), 0);
+    assert.equal(countRepeatedQuestions([]), 0);
+  });
+
   describe('countDecisionLines', () => {
     const cases = [
       ['정할 것 아래 질문 줄을 센다', '한 일을 했습니다.\n\n정할 것\n1. 알림을 붙일지\n2. 색을 바꿀지\n\n알아 둘 것\n- 위험 하나\n', 2],
@@ -441,11 +480,11 @@ describe('사용자에게 온 질문 수', () => {
     const mig = (sec, id, ref, q) => ({ type: 'assistant', timestamp: at(sec), message: { id: `m-${id}`, content: [{ type: 'tool_use', id, name: 'mcp__supabase__apply_migration', input: { project_id: ref, name: id, query: q } }] } });
     writeSession(b.env, [...rows, mig(80, 'g1', 'prodref', '-- 운영에 넣는 것'), mig(81, 'g2', 'devref', '-- 개발에서 먼저')]);
     const extra = (sec, hook, tool, input) => JSON.stringify({ ts: at(sec), session: SESSION, hook, tool, input, cwd: '/work/proj', reason: 'r' });
-    fs.appendFileSync(b.asks, [extra(82, 'rm-guard:deny', 'Bash', 'rm -rf x'), extra(83, 'rm-guard:trash', 'Bash', 'rm y'), extra(84, 'claude-code', 'mcp__supabase__apply_migration', '-- 운영에 넣는 것'), extra(85, 'claude-code', 'mcp__supabase__apply_migration', '-- 개발에서 먼저'), extra(86, 'claude-code', 'mcp__supabase__apply_migration', '-- 기록에 없음')].join('\n') + '\n');
+    fs.appendFileSync(b.asks, [extra(82, 'rm-guard:deny', 'Bash', 'rm -rf x'), extra(83, 'rm-guard:trash', 'Bash', 'rm y'), extra(83, 'wait-loop-guard', 'Bash', 'sleep 100'), extra(84, 'claude-code', 'mcp__supabase__apply_migration', '-- 운영에 넣는 것'), extra(85, 'claude-code', 'mcp__supabase__apply_migration', '-- 개발에서 먼저'), extra(86, 'claude-code', 'mcp__supabase__apply_migration', '-- 기록에 없음')].join('\n') + '\n');
     const r = b.env.run(args(b, ['--project', '/work/proj']));
     assert.equal(r.code, 0, r.err);
     assert.match(r.out, /확인 창 6건/);
-    assert.match(r.out, /창이 아닌 거절\(Claude만 받음, 위 수에서 뺌\): rm-guard:deny 1, rm-guard:trash 1/);
+    assert.match(r.out, /창이 아닌 거절\(Claude만 받음, 위 수에서 뺌\): rm-guard:deny 1, rm-guard:trash 1, wait-loop-guard 1/);
     assert.match(r.out, /apply_migration prodref 1/);
     assert.match(r.out, /apply_migration devref 1/);
     assert.match(r.out, /apply_migration 모름 1/);
@@ -574,24 +613,24 @@ describe('낭비 넷', () => {
   it('장치마다 다시 내 통과한 막음을 헛막음 후보로 세고, 잡은 수보다 많으면 좁힐 후보로 찍는다', () => {
     const env = fixture();
     if (!fs.existsSync(path.join(SCRIPTS, 'fixLogHelpers.js'))) return;
-    fs.writeFileSync(path.join(env.records, 'hook-blocks.tsv'), lines([['2026-10-10T00:00:00+0900', 's1', '결정 대조', 'Stop'], ['2026-10-10T00:00:01+0900', 's1', '결정 대조', 'Agent'], ['2026-10-10T00:00:02+0900', 's2', '결정 대조', 'Agent'], ['2026-10-10T00:00:03+0900', 's2', '논의 중', 'Bash']]));
-    fs.writeFileSync(path.join(env.records, 'hook-false-positive.tsv'), lines([['2026-10-10T00:00:05+0900', 's1', '결정 대조', '고친 것 없음', '통과', 'Stop'], ['2026-10-10T00:00:06+0900', 's1', '결정 대조', '지시된 재시도', '통과', 'x'], ['2026-10-10T00:00:07+0900', 's2', '논의 중', '오탐 후보', '다시 막음', 'y']]));
+    fs.writeFileSync(path.join(env.records, 'hook-blocks.tsv'), lines([['2026-10-10T00:00:00+0900', 's1', '견본 대조', 'Stop'], ['2026-10-10T00:00:01+0900', 's1', '견본 대조', 'Agent'], ['2026-10-10T00:00:02+0900', 's2', '견본 대조', 'Agent'], ['2026-10-10T00:00:03+0900', 's2', '견본 막음', 'Bash']]));
+    fs.writeFileSync(path.join(env.records, 'hook-false-positive.tsv'), lines([['2026-10-10T00:00:05+0900', 's1', '견본 대조', '고친 것 없음', '통과', 'Stop'], ['2026-10-10T00:00:06+0900', 's1', '견본 대조', '지시된 재시도', '통과', 'x'], ['2026-10-10T00:00:07+0900', 's2', '견본 막음', '오탐 후보', '다시 막음', 'y']]));
     const r = env.run(['waste', '--since', '2026-10-01', '--repo', env.root]);
     assert.equal(r.code, 0, r.err);
-    assert.match(r.out, /결정 대조: 3 \/ 2 \/ 2 좁힐 후보/);
-    assert.match(r.out, /논의 중: 1 \/ 0 \/ 1$/m);
+    assert.match(r.out, /견본 대조: 3 \/ 2 \/ 2 좁힐 후보/);
+    assert.match(r.out, /견본 막음: 1 \/ 0 \/ 1$/m);
   });
 
   it('비율이 절반 아래여도 한 세션 최대가 10번을 넘으면 좁힐 후보로 찍는다', () => {
     const env = fixture();
     if (!fs.existsSync(path.join(SCRIPTS, 'fixLogHelpers.js'))) return;
-    const blocks = Array.from({ length: 11 }, (_, i) => [`2026-10-10T00:00:${String(i).padStart(2, '0')}+0900`, 's1', '결정 대조', 'Stop']);
+    const blocks = Array.from({ length: 11 }, (_, i) => [`2026-10-10T00:00:${String(i).padStart(2, '0')}+0900`, 's1', '견본 대조', 'Stop']);
     fs.writeFileSync(path.join(env.records, 'hook-blocks.tsv'), lines(blocks));
-    fs.writeFileSync(path.join(env.records, 'hook-false-positive.tsv'), lines([['2026-10-10T00:01:00+0900', 's1', '결정 대조', '고친 것 없음', '통과', 'Stop']]));
+    fs.writeFileSync(path.join(env.records, 'hook-false-positive.tsv'), lines([['2026-10-10T00:01:00+0900', 's1', '견본 대조', '고친 것 없음', '통과', 'Stop']]));
     const r = env.run(['waste', '--since', '2026-10-01', '--repo', env.root]);
     assert.equal(r.code, 0, r.err);
-    assert.match(r.out, /결정 대조: 11 \/ 1 \/ 11 좁힐 후보\(한 세션 10번 넘음\)/);
-    assert.match(r.out, /좁힐 후보\(.*\): 결정 대조/);
+    assert.match(r.out, /견본 대조: 11 \/ 1 \/ 11 좁힐 후보\(한 세션 10번 넘음\)/);
+    assert.match(r.out, /좁힐 후보\(.*\): 견본 대조/);
   });
 
   it('--since에 회고의 추출 시작 시각(ISO)을 그대로 받고, 날짜도 시각도 아니면 거절한다', () => {
@@ -654,6 +693,16 @@ describe('장치 층 ⑤', () => {
     assert.equal(hookCensus(null).total, 0);
   });
 
+  it('설정 폴더를 주면 바깥 도구 훅은 빼고 outside로만 센다(devices와 같은 기준)', () => {
+    const outer = { hooks: [{ command: 'ORCA_AGENT_HOOK_PORT=1 /bin/sh "/opt/orca/hook.sh"' }] };
+    const own = { hooks: [{ command: 'node "/cfg/.claude/hooks/a.js"' }] };
+    const c = hookCensus({ hooks: { Stop: [outer, own], PreToolUse: [outer] } }, '/cfg/.claude');
+    assert.deepEqual(c.byEvent, { Stop: 1 });
+    assert.equal(c.total, 1);
+    assert.equal(c.outside, 2);
+    assert.equal(hookCensus({ hooks: { Stop: [outer] } }).total, 1);
+  });
+
   it('늘 읽는 글자는 CLAUDE.md, rules, @로 부른 문서를 한 번씩만 센다', () => {
     const env = setup();
     fs.mkdirSync(path.join(env.claude, 'rules'), { recursive: true });
@@ -663,6 +712,18 @@ describe('장치 층 ⑤', () => {
     const r = alwaysReadChars(env.claude);
     assert.equal(r.files, 3);
     assert.equal(r.total, 15 + 5 + 12);
+  });
+
+  it('늘 읽는 글자는 머리에 paths:가 있는 규칙을 빼고, paths:가 본문에만 있는 규칙은 센다', () => {
+    const env = setup();
+    fs.mkdirSync(path.join(env.claude, 'rules'), { recursive: true });
+    fs.writeFileSync(path.join(env.claude, 'CLAUDE.md'), '1234');
+    fs.writeFileSync(path.join(env.claude, 'rules', 'scoped.md'), '---\npaths:\n  - "src/**"\n---\n본문본문');
+    fs.writeFileSync(path.join(env.claude, 'rules', 'plain.md'), '---\ndescription: x\n---\npaths: 본문');
+    fs.writeFileSync(path.join(env.claude, 'rules', 'bare.md'), '12345');
+    const r = alwaysReadChars(env.claude);
+    assert.equal(r.files, 3);
+    assert.equal(r.total, 4 + '---\ndescription: x\n---\npaths: 본문'.length + 5);
   });
 
   it('훅별 글자를 묶는다', () => {
@@ -685,7 +746,7 @@ describe('장치 층 ⑤', () => {
     layer(env);
     const r = waste5(env);
     assert.equal(r.code, 0, r.err);
-    assert.match(r.out, /깐 훅 3개 Stop 3 \(감싸개를 거치는 훅 3개\)/);
+    assert.match(r.out, /깐 훅 3개 Stop 3 \(감싸개를 거치는 훅 3개, 바깥 도구 훅 0개는 뺐다\)/);
     assert.match(r.out, /늘 읽는 글자: 5/);
     assert.match(r.out, /합계 50/);
     assert.match(r.out, /talker: 2번, 50자/);
@@ -720,6 +781,26 @@ describe('장치 층 ⑤', () => {
     layer(none);
     waste5(none);
     assert.equal(fs.existsSync(path.join(none.records, 'device-layer-history.tsv')), false);
+  });
+
+  it('넣은 글자를 구간 안 사람 말 수로 나눠 찍고 기록의 일곱째 열에 남긴다', () => {
+    const env = setup();
+    layer(env);
+    const sid = '11111111-2222-3333-4444-555555555555';
+    fs.writeFileSync(path.join(env.proj, `${sid}.jsonl`), jsonl([
+      { type: 'user', timestamp: '2026-10-10T01:00:00.000Z', message: { content: '첫 말' } },
+      { type: 'user', timestamp: '2026-10-10T02:00:00.000Z', message: { content: '둘째 말' } },
+      { type: 'user', timestamp: '2026-10-10T03:00:00.000Z', message: { content: '<task-notification>끝남</task-notification>' } },
+    ]));
+    const r = waste5(env, ['--record']);
+    assert.match(r.out, /사람 말당 25 \(사람 말 2번\)/);
+    const last = fs.readFileSync(path.join(env.records, 'device-layer-history.tsv'), 'utf8').trim().split('\n').at(-1).split('\t');
+    assert.equal(last[6], '25');
+    // 다음 회고는 일곱째 열을 앞 값으로 읽어 사람 말당 넣은 글자도 견주고, 10% 넘게 늘면 늘어난 쪽에 올린다.
+    fs.appendFileSync(path.join(env.records, 'device-layer-history.tsv'), `2026-10-11T00:00:00.000Z\t3\t5\t50\t1\t1.000\t10\n`);
+    const again = waste5(env);
+    assert.match(again.out, /사람 말당 넣은 글자 10 → 25 \(\+15\)/);
+    assert.match(again.out, /늘어난 쪽: [^\n]*사람 말당 넣은 글자/);
   });
 
   it('넣은 글자와 잡은 수를 실제 기간으로 하루치로 나누고, 기간이 없는 옛 줄과는 하루치를 견주지 않는다', () => {
@@ -762,7 +843,7 @@ describe('savings', () => {
     'claude-opus-4-7': { input: 5, write5m: 6, write1h: 10, cacheRead: 0.5, output: 25 },
     'claude-haiku-5-5': { input: 0.1, write5m: 0.125, write1h: 0.2, cacheRead: 0.01, output: 0.5 },
   };
-  const row = (day, model, [i, w, r, o]) => [day, '/p', 's', 'a', 'd', model, 'low', '설명', i, w, r, o, '1', '1', '0'].map(String);
+  const row = (day, model, [i, w, r, o], id = `${day}-${model}`) => [day, '/p', 's', id, 'd', model, 'low', '설명', i, w, r, o, '1', '1', '0'].map(String);
 
   it('기준 모델은 요율표에서 판이 가장 높은 Opus다', () => {
     assert.equal(highestOpus(Object.keys(rates)), 'claude-opus-5-5');
@@ -782,5 +863,260 @@ describe('savings', () => {
     // 실제 0.5 + 20, 기준 20 + 20
     assert.ok(Math.abs(r.ratio - (1 - 20.5 / 40)) < 1e-9);
     assert.deepEqual([r.from, r.to], ['2026-11-01', '2026-11-02']);
+  });
+});
+
+describe('syscheck', () => {
+  it('일 종류는 비용 기록에서 대상 저장소와 구간 안의 줄만 묶고 5건 안 되는 종류는 빼며, 일당 값은 어림 비용이고 재지시는 사용 기록으로 센다', () => {
+    // 비용 기록 열: 날짜, 프로젝트, 세션, agentId, 정의, 모델, effort, 설명, 입력, 캐시 쓰기, 캐시 읽기, 출력, 요청 수, 걸린 초, 어림 비용
+    const cost = (date, repo, id, desc, secs, usd) => [date, repo, 's', id, 'sonnet-medium', 'm', 'medium', desc, '0', '0', '0', '0', '1', String(secs), String(usd)];
+    const id = (i) => `a${String(i).repeat(16)}`;
+    const rows = [
+      ...[1, 2, 3, 4].map((i) => cost('2026-11-20', '/r', id(i), `구현과 문서: 일 ${i}`, 60 * i, i)),
+      cost('2026-11-21', '/r', id(5), '구현과 문서', 300, 5),
+      cost('2026-11-01', '/r', id(6), '구현과 문서', 1, 1),
+      cost('2026-11-20', '/other', id(7), '구현과 문서', 1, 1),
+      ...[1, 2, 3, 4].map((i) => cost('2026-11-20', '/r', `b${i}`, '디자인 리뷰', 1, 1)),
+    ];
+    const usageRows = [['2026-11-21', '/r', 'sonnet-medium', '구현과 문서', '100', '50', '300', '재지시', `${id(5)} 표에서 찾음`]];
+    const k = syscheckKinds(rows, { repo: '/r', from: '2026-11-16', usageRows });
+    assert.deepEqual(Object.keys(k), ['구현과 문서']);
+    assert.deepEqual(k['구현과 문서'], { n: 5, cost: 3, secs: 180, resendRate: 0.2 });
+  });
+
+  it('일 종류 견주기는 두 점검에 모두 있는 종류만 내고 늘어난 숫자를 나빠짐으로 적는다', () => {
+    const rows = syscheckKindCompare(
+      { A: { n: 6, cost: 10, secs: 5, resendRate: 0 }, B: { n: 5, cost: 1, secs: 1, resendRate: 0 } },
+      { A: { n: 7, cost: 8, secs: 9, resendRate: 0 } },
+    );
+    assert.deepEqual(rows.map((r) => [r.kind, r.worse]), [['A', ['cost']]]);
+  });
+
+  it('대상 숫자에는 대상 저장소와 메모리만 넣고 고침 기록의 없는 파일 같은 전체 숫자는 합계에서 빼 전체 쪽에 따로 둔다', () => {
+    const repo = { finished: [1], stalled: [], bloated: [], broken: [1, 2], outside: [], staleProps: [], backups: [] };
+    const health = {
+      repos: [repo],
+      memories: [{ broken: [], noRuleMark: ['a.md'], orphanIndex: [], unlisted: [], expired: [], mismatch: [] }],
+      rose: [],
+      staleFixes: { files: [1, 2, 3] },
+      deviceCommits: { fix: [1] },
+    };
+    const n = syscheckNumbers({ health });
+    assert.equal(n.target['문서 상태 합계(대상)'], 4);
+    assert.equal(n.target['끊긴 경로'], 2);
+    assert.equal(n.global['고침 기록의 없는 파일'], 3);
+    assert.equal(n.global['고침 기록 없는 장치 고침'], 1);
+    assert.ok(!('고침 기록의 없는 파일' in n.target));
+  });
+
+  it('대화 기록 숫자는 넘겨 줄 때만 담고 조건 점수판의 마지막 주를 숫자로 풀어 담는다', () => {
+    const cond = { stuck: 2, repeat: [0, 3], found: { corrected: [0, 1] }, done: { cost: [null, 1.5], secs: [null, 90] }, share: { total: [0, 10], system: [0, 4] }, roles: { cost: [0, 8], reviewCost: [0, 2], reinstruct: [0, 1], escalate: [0, 1] }, rounds: { median: [null, 2] }, ways: { cheap: [0, 3], costly: [0, 1] }, device: { hooks: 40, always: 100, injected: 50, injectedPerHuman: 25 } };
+    const without = syscheckNumbers({ cond });
+    assert.equal(without.global['사람 말당 넣은 글자'], 25);
+    assert.equal(without.target['사용자에게 온 질문 수'], undefined);
+    assert.equal(without.global['재발과 정정 건수(마지막 주)'], 4);
+    assert.equal(without.global['체계 일의 비용 몫(마지막 주)'], 0.4);
+    assert.equal(without.global['싼 쪽 고침 비율(마지막 주)'], 0.75);
+    assert.equal(without.global['재지시와 올림 건수(마지막 주)'], 2);
+    const withTx = syscheckNumbers({ cond, asks: { questions: 5, repeatedQuestions: 2 }, score: { critiquePerHuman: 0.1, tokensPerHuman: 1000, resendPerHuman: 0 } });
+    assert.equal(withTx.target['사용자에게 온 질문 수'], 5);
+    assert.equal(withTx.target['다시 올린 같은 질문 수'], 2);
+    assert.equal(withTx.target['사람 말당 사용자 지적'], 0.1);
+  });
+
+  it('사람 말을 가르는 법이 다른 지난 점검과는 사람 말당 숫자의 나빠짐을 가르지 않는다', () => {
+    const now = { target: { '사람 말당 메인 토큰': 200 }, global: { '훅 수': 3 } };
+    const prev = { target: { '사람 말당 메인 토큰': 100 }, global: { '훅 수': 2 } };
+    const worse = (opts) => Object.fromEntries(syscheckCompare(now, prev, opts).map((r) => [r.key, r.worse]));
+    assert.deepEqual(worse({ sameHuman: false }), { '사람 말당 메인 토큰': null, '훅 수': true });
+    assert.deepEqual(worse({ sameHuman: true }), { '사람 말당 메인 토큰': true, '훅 수': true });
+  });
+
+  it('대상 프로젝트로 거른 점수판을 주면 품질과 효율 숫자는 대상 몫이 따로 담기고 장치 총량과 체계 일 몫은 전체에만 남는다', () => {
+    const cond = { stuck: 9, repeat: [0, 30], found: { corrected: [0, 10] }, share: { total: [0, 10], system: [0, 4] }, device: { hooks: 40 } };
+    const condTarget = { stuck: 2, repeat: [0, 3], found: { corrected: [0, 1] }, share: { total: [0, 1], system: [0, 1] }, device: { hooks: 40 } };
+    const n = syscheckNumbers({ cond, condTarget });
+    assert.equal(n.global['되풀이 중인 지적 갈래 수'], 9);
+    assert.equal(n.target['되풀이 중인 지적 갈래 수'], 2);
+    assert.equal(n.target['재발과 정정 건수(마지막 주)'], 4);
+    assert.equal(n.global['재발과 정정 건수(마지막 주)'], 40);
+    assert.ok(!('훅 수' in n.target));
+    assert.ok(!('체계 일의 비용 몫(마지막 주)' in n.target));
+  });
+
+  it('지난 점검과 견주면 작을수록 좋은 숫자가 늘면 나빠짐, 클수록 좋은 숫자가 줄면 나빠짐, 한쪽이 없으면 판정 없음이다', () => {
+    const prev = { target: { '끊긴 경로': 1 }, global: { '싼 쪽 고침 비율(마지막 주)': 0.8, '훅 수': 30 } };
+    const now = { target: { '끊긴 경로': 3 }, global: { '싼 쪽 고침 비율(마지막 주)': 0.5, '훅 수': null } };
+    const by = Object.fromEntries(syscheckCompare(now, prev).map((c) => [c.key, c]));
+    assert.equal(by['끊긴 경로'].worse, true);
+    assert.equal(by['싼 쪽 고침 비율(마지막 주)'].worse, true);
+    assert.equal(by['훅 수'].worse, null);
+    assert.equal(by['끊긴 경로'].before, 1);
+    assert.equal(by['끊긴 경로'].after, 3);
+  });
+
+  it('명령은 대상 저장소와 메모리 폴더로 json을 쓰고, --prev가 있으면 비교 줄을 함께 쓴다', () => {
+    const env = setup();
+    const repo = path.join(env.root, 'repo');
+    const mem = path.join(env.root, 'mem');
+    fs.mkdirSync(repo);
+    fs.mkdirSync(mem);
+    spawnSync('git', ['init', '-q'], { cwd: repo });
+    fs.writeFileSync(path.join(mem, 'a.md'), '본문 `docs/missing.md`\n');
+    const out1 = path.join(env.root, 's1.json');
+    const r1 = env.run(['syscheck', '--repo', repo, '--memory', mem, '--out', out1]);
+    assert.equal(r1.code, 0, r1.err);
+    const j1 = JSON.parse(fs.readFileSync(out1, 'utf8'));
+    assert.equal(j1.withTranscripts, false);
+    assert.equal(j1.numbers.target['메모리 끊긴 경로'], 1);
+    assert.equal(j1.numbers.target['사용자에게 온 질문 수'], undefined);
+    assert.equal(j1.compare, undefined);
+    const r2 = env.run(['syscheck', '--repo', repo, '--memory', mem, '--prev', out1]);
+    assert.equal(r2.code, 0, r2.err);
+    assert.ok(JSON.parse(r2.out).compare.every((c) => c.worse === false || c.worse === null));
+  });
+
+  it('점검 열쇠마다 운영 지도의 결과나 체계 이름을 하나 갖고 그 이름이 지도에 있으며, 열쇠가 없는 체계는 지도에 syscheck 밖이라고 적혀 있다', { skip: missingFiles('subagent-system/docs/OPERATING_MODEL.md') }, () => {
+    const map = fs.readFileSync(path.join(ROOT, 'subagent-system', 'docs', 'OPERATING_MODEL.md'), 'utf8');
+    const rowsOf = (head) => map.split(head)[1].split('\n\n').find((x) => x.startsWith('|')).split('\n').slice(2);
+    const results = rowsOf('## 둘째 층 결과 숫자').map((r) => r.split('|')[1].trim());
+    const systemRows = rowsOf('## 셋째 층 체계');
+    const systems = systemRows.map((r) => r.split('|')[1].trim());
+    for (const k of SYSCHECK_KEYS) {
+      assert.equal(Number(!!k.result) + Number(!!k.system), 1, k.key);
+      assert.ok(k.result ? results.includes(k.result) : systems.includes(k.system), `${k.key}: ${k.result || k.system}가 지도에 없음`);
+    }
+    for (const row of systemRows) {
+      const name = row.split('|')[1].trim();
+      assert.ok(SYSCHECK_KEYS.some((k) => k.system === name) || row.includes('syscheck 밖'), `${name}: 열쇠도 syscheck 밖 표시도 없음`);
+    }
+  });
+
+  it('exp add는 기대 칸에 운영 지도 둘째 층 결과 이름이 없으면 경고를 한 줄 내고 적기는 그대로 한다', () => {
+    const env = setup();
+    const bad = env.run(['exp', 'add', '--what', 'x', '--why', 'y', '--expect', '문서가 깔끔해진다']);
+    assert.equal(bad.code, 0);
+    assert.match(bad.err, /경고: --expect에 운영 지도 둘째 층 결과/);
+    const good = env.run(['exp', 'add', '--what', 'x', '--why', 'y', '--expect', '사용자 시간: 질문 수가 준다']);
+    assert.doesNotMatch(good.err, /경고/);
+    assert.match(env.run(['exp', 'list']).out, /x/);
+  });
+
+  it('같은 실무자 id가 비용 기록에 여러 줄로 남으면 일 종류에는 마지막 줄 하나만 한 건으로 센다', () => {
+    const row = (id, usd) => ['2026-11-20', '/r', 's', id, 'opus-high', 'm', 'high', '원인 찾기', '0', '0', '0', '0', '1', '60', String(usd)];
+    const rows = [row('a1111111111111111', 1), row('a1111111111111111', 9), ...[2, 3, 4, 5].map((i) => row(`a${String(i).repeat(16)}`, 9))];
+    const k = syscheckKinds(rows, { repo: '/r', from: '2026-11-16' })['원인 찾기'];
+    assert.deepEqual([k.n, k.cost], [5, 9]);
+  });
+
+  it('질문 수는 점검 구간 길이가 다르면 하루당으로 견주고 길이를 모르면 그대로 견준다', () => {
+    const now = { target: { '사용자에게 온 질문 수': 94 }, global: {} };
+    const prev = { target: { '사용자에게 온 질문 수': 327 }, global: {} };
+    const find = (rows) => rows.find((c) => c.key === '사용자에게 온 질문 수');
+    assert.equal(find(syscheckCompare(now, prev)).worse, false);
+    const perDay = find(syscheckCompare(now, prev, { days: 12, prevDays: 1.5 }));
+    assert.equal(perDay.worse, false);
+    assert.equal(find(syscheckCompare(prev, now, { days: 1.5, prevDays: 12 })).worse, true);
+    assert.equal(find(syscheckCompare({ target: { '사용자에게 온 질문 수': 94 }, global: {} }, { target: { '사용자에게 온 질문 수': 60 }, global: {} }, { days: 12, prevDays: 1.5 })).worse, false);
+    assert.equal(find(syscheckCompare({ target: { '사용자에게 온 질문 수': 94 }, global: {} }, { target: { '사용자에게 온 질문 수': 60 }, global: {} })).worse, true);
+  });
+
+  it('exp add에 프로젝트를 주면 장부에 적히고 볼 때가 된 실험은 그 프로젝트 몫의 점수라고 밝힌다', () => {
+    const env = setup();
+    env.run(['exp', 'add', '--what', '전체 실험', '--why', 'y', '--expect', '사용자 시간: 질문 수가 준다', '--at', '2020-01-01T00:00:00Z']);
+    env.run(['exp', 'add', '--what', '프로젝트 실험', '--why', 'y', '--expect', '사용자 시간: 질문 수가 준다', '--project', '/work/proj', '--at', '2020-01-01T00:00:00Z']);
+    const due = env.run(['exp', 'due']).out;
+    const [all, mine] = due.split('## 실험 ').slice(1);
+    assert.doesNotMatch(all, /프로젝트 몫/);
+    assert.match(mine, /\/work\/proj 몫/);
+  });
+});
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'renames-'));
+after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+const OLD = path.join(tmp, 'old-name');
+const NEW = path.join(tmp, 'new-name');
+const R = [{ from: OLD, to: NEW }];
+
+describe('프로젝트 이름 바뀜', () => {
+  it('옛 경로와 그 워크트리를 지금 이름으로 모은다', () => {
+    assert.equal(canonicalProject(path.join(OLD, '.claude', 'worktrees', 'x'), R), NEW);
+    assert.deepEqual(projectAliases(NEW, R), [NEW, OLD]);
+    assert.ok(sameProject(OLD, NEW, R));
+    assert.ok(!sameProject(OLD, path.join(tmp, 'other'), R));
+    assert.ok(sameProject('', '', R));
+  });
+  it('이어진 짝을 따라가고 고리에서 멈춘다', () => {
+    const r = [{ from: '/a', to: '/b' }, { from: '/b', to: '/c' }, { from: '/x', to: '/y' }, { from: '/y', to: '/x' }];
+    assert.equal(canonicalProject('/a', r), '/c');
+    assert.deepEqual(projectAliases('/c', r).sort(), ['/a', '/b', '/c']);
+    assert.equal(canonicalProject('/x', r), '/x');
+    assert.equal(canonicalProject('/y', r), '/x');
+    assert.ok(sameProject('/x', '/y', r));
+  });
+  it('대화 기록 폴더는 옛 이름 폴더와 그 워크트리까지 돌려준다', () => {
+    const root = path.join(tmp, 'projects');
+    const enc = (p) => p.replace(/[^A-Za-z0-9]/g, '-');
+    for (const d of [enc(NEW), enc(OLD), enc(OLD) + '--claude-worktrees-a', enc(path.join(tmp, 'other'))]) fs.mkdirSync(path.join(root, d), { recursive: true });
+    assert.equal(projectTranscriptDirs(root, NEW, R).length, 3);
+  });
+  it('비용 기록의 옛 경로 줄도 일 종류에 센다', () => {
+    const rows = Array.from({ length: 5 }, (_, i) => ['2026-12-10', i % 2 ? OLD : NEW, 's', `a${i}`, 'sonnet-medium', 'm', 'medium', '구현', '0', '0', '0', '0', '1', '10', '1']);
+    assert.equal(syscheckKinds(rows, { repo: NEW, from: '2026-12-01', renames: R })['구현'].n, 5);
+  });
+  it('지난 점검 json은 옛 이름 파일까지 찾고 이번에 쓸 파일과 상태 파일은 뺀다', () => {
+    const dir = path.join(tmp, 'system-check');
+    fs.mkdirSync(dir, { recursive: true });
+    for (const f of ['2026-12-01-old-name.json', '2026-12-05b-old-name.json', '2026-12-05b-old-name-state.json', '2026-12-06-other.json', '2026-12-13-new-name.json']) fs.writeFileSync(path.join(dir, f), JSON.stringify({ at: '2026-12-01T00:00:00Z' }));
+    assert.equal(path.basename(syscheckPrevFile(dir, NEW, path.join(dir, '2026-12-13-new-name.json'), R)), '2026-12-05b-old-name.json');
+    assert.equal(path.basename(syscheckPrevFile(dir, NEW, null, R)), '2026-12-13-new-name.json');
+    assert.equal(syscheckPrevFile(path.join(tmp, 'none'), NEW, null, R), null);
+  });
+  it('점검 대상은 목록 가운데 지난 점검 뒤 커밋이 있는 것만 고른다', () => {
+    const dir = path.join(tmp, 'system-check');
+    const r = syscheckTargets({ config: { systemCheckTargets: [OLD, path.join(tmp, 'other'), path.join(tmp, 'fresh')] }, checkDir: dir, commitsSince: (repo) => (repo === NEW ? 3 : 0), renames: R });
+    assert.deepEqual(r.targets.map((t) => [path.basename(t.repo), t.pick]), [['new-name', true], ['other', false], ['fresh', true]]);
+    const u = syscheckTargets({ config: {}, usageRows: [['2999-01-01', OLD], ['2999-01-01', NEW]], checkDir: dir, commitsSince: () => 0, now: Date.parse('2999-01-02'), renames: R });
+    assert.equal(u.source, '최근 7일 사용 기록');
+    assert.deepEqual(u.targets.map((t) => t.repo), [NEW]);
+  });
+});
+
+describe('문서 상태 건별 목록', () => {
+  it('docHealth 결과를 파일:줄 목록으로 옮긴다', () => {
+    const health = { repos: [{ finished: [{ path: 'docs/a.md', refs: 0, session: { state: '표지 없음' }, openBoxes: 0, undecided: '-', branch: { branch: 'wt/a', state: '브랜치 없음' }, ageDays: 4 }], stalled: [{ path: 'docs/b.md', why: '열린 칸 2', ageDays: 9, session: { state: '쓰지 않음' } }], bloated: [{ path: 'CLAUDE.md', why: ['9000바이트'] }], broken: [{ doc: 'docs/c.md', line: 3, ref: 'x/y.md' }], outside: [{ doc: 'docs/d.md', line: 7, ref: 'tmp/z.md' }], staleProps: [] }], rose: [{ key: '문서 줄 수', before: 1, value: 2, since: '2026-12-01' }] };
+    const d = syscheckDetails(health);
+    assert.equal(d['끊긴 경로'][0].where, 'docs/c.md:3');
+    assert.equal(d['정본이 git 밖을 가리킴'][0].where, 'docs/d.md:7');
+    assert.equal(d['재기만 하는 지표'][0].after, 2);
+    const txt = formatSyscheckDetails(d).join('\n');
+    assert.match(txt, /멈춘 진행 기록 1개\n {2}- docs\/b\.md: why 열린 칸 2/);
+    assert.match(txt, /- docs\/c\.md:3: ref x\/y\.md/);
+  });
+});
+
+describe('작업 토큰 재기', () => {
+  it('실무자 기록의 세션 폴더는 Workflow 폴더 아래의 기록에서도 같다', () => {
+    const session = path.join('/p', 's1');
+    for (const rest of [['agent-a.jsonl'], ['workflows', 'wf_1', 'agent-a.jsonl']]) assert.equal(agentSessionDir(path.join(session, 'subagents', ...rest)), session);
+  });
+
+  it('Workflow로 띄운 실무자의 토큰도 실무자 몫에 든다', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'measure-window-'));
+    try {
+      const at = '2026-12-01T00:00:10Z';
+      const row = (id, output) => JSON.stringify({ type: 'assistant', timestamp: at, uuid: id, requestId: id, message: { id, model: 'claude-opus-5-6', usage: { input_tokens: 0, output_tokens: output } } }) + '\n';
+      const sub = path.join(dir, 's1', 'subagents');
+      fs.mkdirSync(path.join(sub, 'workflows', 'wf_1'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 's1.jsonl'), row('m', 5));
+      fs.writeFileSync(path.join(sub, 'agent-a1.jsonl'), row('a1', 10));
+      fs.writeFileSync(path.join(sub, 'workflows', 'wf_1', 'agent-a2.jsonl'), row('a2', 100));
+      const r = measureWindow({ dir, id: 's1', file: path.join(dir, 's1.jsonl') }, Date.parse(at) - 1000, Date.parse(at) + 1000, loadRates().rates);
+      assert.equal(r.main.tokens, 5);
+      assert.equal(r.sub.tokens, 110);
+      assert.equal(r.subAgents, 2);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

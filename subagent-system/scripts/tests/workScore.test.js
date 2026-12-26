@@ -6,7 +6,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { foldExperiments, dueExperiments, compareRows } from '../work-metrics.js';
-import { score, CRITIQUE, RESEND } from '../work-score.js';
+import { score, readLinesSync, CRITIQUE, RESEND } from '../work-score.js';
 
 const CLI = path.join(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), 'work-metrics.js');
 const SESSION = '11111111-2222-3333-4444-555555555555';
@@ -44,14 +44,25 @@ describe('score', () => {
     human(2, '왜 안 했어?'),
     { type: 'user', timestamp: at(3), uuid: 'n1', cwd: '/work/proj', origin: { kind: 'task-notification' }, message: { content: '작업 알림' } },
     { type: 'user', timestamp: at(4), uuid: 'n2', cwd: '/work/proj', message: { content: '<task-notification>x</task-notification>' } },
-    stop(5, '보내기 전 점검: 확인하라'),
+    stop(5, '이어 하기: 확인하라'),
     stop(6, '결정 알림 : 보내라'),
     pre(7, '서브에이전트 지시문을 보내기 전에 고쳐라\n- 목표: 줄 없음'),
     pre(8, '낯선 막음'),
     send(9, 't1', 'worker-a', '지시문의 규칙이 빠졌으니 고쳐 주세요'),
     send(10, 't2', 'worker-a', '다음 일을 해 주세요'),
     send(11, 't3', 'Another-session', '고쳐'),
+    send(12, 't4', 'uds:/tmp/cc-socks/1.sock', '규칙이 빠졌으니 고쳐 주세요'),
+    send(13, 't5', 'brief.md 지시 사항', '규칙이 빠졌으니 고쳐 주세요'),
+    send(14, 't6', 'a0123456789abcdef', '리뷰 지적 1, 2를 고쳐 주세요'),
+    send(15, 't7', 'worker-a', '빠뜨린 칸을 채워 주세요. 고친 뒤 판정에 보냅니다'),
+    send(16, 't8', 'worker-a', '코드 리뷰를 맡아 주세요'),
+    send(17, 't9', 'worker-a', '지적 5건을 고친 커밋 abc1234를 다시 봐 주세요'),
     human(500000, '범위 밖'),
+    { ...human(18, 'This session is being continued. 왜 안 했어'), origin: undefined, turnOrigin: 'human', isCompactSummary: true },
+    human(19, '/tmp/brief.md 파일의 지시를 읽고 그대로 하세요.'),
+    human(20, '\nYou have 2 orchestration messages. Run `orca orchestration check --run run_1`.'),
+    { ...human(21, '사람 없이 도는 점검입니다. 빠졌'), origin: undefined, promptSource: 'sdk', turnOrigin: 'sdk' },
+    human(22, '총괄: 빠졌으니 고쳐 주세요'),
   ];
 
   it('사람 말, 되돌림, 갈래, 재지시, 지적, 토큰을 구간 안에서만 센다', () => {
@@ -62,10 +73,19 @@ describe('score', () => {
     assert.equal(r.mainEvents, 4);
     assert.equal(r.mainPerHuman, 2);
     assert.equal(r.critique, 1);
-    assert.deepEqual(Object.keys(r.byLabel).sort(), ['(Pre 갈래 모름: Agent)', '결정 알림', '보내기 전 점검', '지시문 고쳐라']);
-    assert.equal(r.resendSent, 2);
-    assert.equal(r.resend, 1);
-    assert.equal(r.mainTokens, 3 * 115);
+    assert.deepEqual(Object.keys(r.byLabel).sort(), ['(Pre 갈래 모름: Agent)', '결정 알림', '이어 하기', '지시문 고쳐라'].sort());
+    assert.equal(r.resendSent, 6);
+    assert.equal(r.resend, 2);
+    assert.equal(r.reviewFix, 2);
+    assert.equal(r.mainTokens, 9 * 115);
+  });
+
+  it('쓰던 글 뒤에 총괄 알림이 붙어 보내진 말은 사람 말로 세고 지적은 쓰던 글로만 본다', () => {
+    const env = setup();
+    fs.writeFileSync(path.join(env.proj, `${SESSION}.jsonl`), jsonl([human(1, '왜 빠졌어\nYou have 1 orchestration message. Run `orca orchestration check --run run_1`.')]));
+    const r = score({ since: T0, until: T0 + 100 * 60000, root: path.join(env.claude, 'projects'), config: null, kindOf: () => null });
+    assert.equal(r.human, 1);
+    assert.equal(r.critique, 1);
   });
 
   it('CLI --json이 같은 값을 찍고 --project로 다른 프로젝트를 거른다', () => {
@@ -117,7 +137,17 @@ describe('실험 장부', () => {
     assert.equal(more.code, 0, more.err);
     const lines = fs.readFileSync(file, 'utf8').trim().split('\n');
     assert.equal(lines.length, 4);
-    assert.equal(env.run(['exp', 'close', '--id', '1', '--result', '남김', '--memo', '나아짐']).code, 0);
+    const twice = env.run(['exp', 'close', '--id', '1', '--result', '더봄', '--memo', '또 작음']);
+    assert.notEqual(twice.code, 0);
+    assert.match(twice.err, /못 가름/);
+    assert.match(env.run(['exp', 'due', '--now', at(60 * 24 * 400)]).out, /이미 한 번 더 봐서 못 가름이 기본/);
+    const keep = (...checks) => env.run(['exp', 'close', '--id', '1', '--result', '남김', '--memo', '나아짐', ...checks.flatMap((c) => ['--check', c])]);
+    assert.match(keep().err, /--check 줄이 있어야/);
+    assert.match(keep('되돌림 | 1.2 | 못 셈 | 못 잼').err, /주된 기대가 「못 잼」/);
+    assert.match(keep('되돌림 | 1.2 | 0.8 | 채움', '토큰 | 500만 | 700만 | 못 채움').err, /곁 기대 1개가 「못 채움」/);
+    assert.match(keep('되돌림 | 1.2 | 채움').err, /--check 꼴은/);
+    assert.equal(keep('되돌림 | 1.2 | 0.8 | 채움', '토큰 | 500만 | 못 셈 | 못 잼').code, 0);
+    assert.match(fs.readFileSync(file, 'utf8'), /나아짐 \/ \[채움\] 되돌림: 1\.2 → 0\.8/);
     assert.match(env.run(['exp', 'list']).out, /1\s+2026-11-01\s+2\s+남김/);
     const again = env.run(['exp', 'close', '--id', '1', '--result', '되돌림', '--memo', 'x']);
     assert.notEqual(again.code, 0);
@@ -140,8 +170,16 @@ describe('실험 장부', () => {
     const b = { human: 10, subEvents: 0, mainPerHuman: 1, resendPerHuman: 0, critiquePerHuman: 0.1, tokensPerHuman: 100 };
     const a = { human: 10, subEvents: 0, mainPerHuman: 0.5, resendPerHuman: 0, critiquePerHuman: 0.3, tokensPerHuman: 105 };
     const rows = compareRows(b, a);
-    assert.equal(rows.find((r) => r[0] === '대표 지적 말당')[3], '(나빠짐)');
+    assert.match(rows.find((r) => r[0] === '사용자 지적 말당')[3], /참고만/);
     assert.equal(rows.find((r) => r[0] === '메인 되돌림 말당')[3], '');
+    assert.equal(compareRows(a, { ...a, mainPerHuman: 0.9 }).find((r) => r[0] === '메인 되돌림 말당')[3], '(나빠짐)');
     assert.equal(rows.find((r) => r[0] === '메인 토큰 말당')[3], '');
+  });
+});
+
+describe('대화 파일 읽기', () => {
+  it('목록을 뜬 뒤 사라진 대화 파일은 빈 파일로 읽는다', () => {
+    const gone = path.join(os.tmpdir(), `score-gone-${process.pid}.jsonl`);
+    assert.deepEqual([...readLinesSync(gone)], []);
   });
 });

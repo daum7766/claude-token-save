@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { localDate, projectRoot, baseModel, splitLines, LINE_BREAK, DEFAULT_RETENTION_DAYS } from './claudeProjectPaths.js';
 import { profileOf } from './kitProfile.js';
-import { isAbsolutePath, normTag, memoMarks, tagUniverse, cellKinds, ESCALATION_ONLY_DEFS } from './kitShared.js';
+import { isAbsolutePath, normTag, memoMarks, tagUniverse, cellKinds, kindNameOf, ESCALATION_ONLY_DEFS } from './kitShared.js';
 import { DEFAULT_LIMIT_LINES, KEPT_MARGIN_LINES, claudeMdSettingsOf, claudeMdTarget } from './claudeMdTidy.js';
 
 const TRIVIAL_REPLIES = new Set([
@@ -52,7 +52,12 @@ export const COST_SIMILAR_RATIO = 0.1; // 문서의 「10%」와 함께 바꾼�
 export const COST_TRIAL_MIN = 2; // 문서의 「2~3건」과 함께 바꾼다.
 export const COST_TRIAL_MAX = 3; // 문서의 「2~3건」과 함께 바꾼다.
 // 같은 시험이 이 횟수만큼 이어 판정 불가이면 표시를 지운다. 최저선 다시 시험은 실패로 보지 않고 간격만 다음 단계로 넘긴다.
+// 원래 칸이 그 구간에 기록이 없으면 그 앞 전체 기록에서 그 칸의 마지막 이 건수로 평균을 낸다. 시험 표시가 붙은 칸은 시험 정의로 먼저 보내므로 구간 안 원래 칸 기록이 자주 비어, 구간만 보면 판정 불가가 두 번 이어져 표시가 판정 없이 지워지게 된다.
+export const BASELINE_FALLBACK = 5; // 문서의 「마지막 5건」과 함께 바꾼다.
 export const UNDECIDED_LIMIT = 2; // 출력과 문서의 「두 번」과 함께 바꾼다.
+// 시험 표시가 붙은 뒤 회고가 이 횟수(이번 회고 포함)를 채우는 동안 그 칸에 온 일이 이 명수 아래이면 표시를 지운다. 일이 안 오는 칸의 표시가 기한 없이 남아 새 표시를 막는 것을 끊으려는 것이다.
+export const IDLE_RETROS = 4; // 출력과 문서의 「네 번」과 함께 바꾼다.
+export const IDLE_MIN_AGENTS = 2; // 출력과 문서의 「2명」과 함께 바꾼다.
 const PREV_CHARS = 200;
 const RESEND_PREFIX_CHARS = 15;
 
@@ -109,10 +114,12 @@ function parseSnoozeMemo(memo) {
 // 같은 agentId로 메인이 --log로 적은 줄(메모에 agentId 말고 다른 말이 있음)이 있으면 그쪽을 쓰고 훅 줄은 뺀다.
 // 메모가 agentId 하나뿐인 줄이 여럿이면 마지막 줄을 메인이 적은 줄로 본다.
 // 훅이 description의 `표에 없는 일: <이름>`에서 이름을 읽은 줄도 일 종류가 정해진 줄이라 같게 센다.
+// 훅은 지시문의 `높임: <까닭>`과 `올림: <까닭>`을 메모 끝에 붙이므로 그 꼬리를 떼고 견준다.
 const HOOK_NAMED_MEMOS = ['표에서 찾음', '표에 없는 일'];
+const hookCore = (memo) => memo.trim().replace(/\s+(?:높임|올림):.*$/, '');
 function dedupeAutoLines(rows) {
-  const bare = (r) => r.agentId !== null && r.memo.trim() === r.agentId;
-  const routed = (r) => r.agentId !== null && HOOK_NAMED_MEMOS.some((m) => r.memo.trim() === `${r.agentId} ${m}`);
+  const bare = (r) => r.agentId !== null && hookCore(r.memo) === r.agentId;
+  const routed = (r) => r.agentId !== null && HOOK_NAMED_MEMOS.some((m) => hookCore(r.memo) === `${r.agentId} ${m}`);
   const byAgent = new Map();
   for (const r of rows) if (r.agentId) byAgent.set(r.agentId, [...(byAgent.get(r.agentId) ?? []), r]);
   const drop = new Set();
@@ -120,8 +127,13 @@ function dedupeAutoLines(rows) {
   for (const list of byAgent.values()) {
     const hooks = list.filter((r) => bare(r) || routed(r));
     if (!hooks.length) continue;
-    if (hooks.length < list.length) hooks.forEach((r) => drop.add(r));
-    else if (hooks.length === 1) {
+    if (hooks.length < list.length) {
+      // 메인이 적은 줄만 남기면 훅 줄의 올림 꼬리가 사라져 되돌린 시험이 다시 통과로 읽힌다.
+      const tail = hooks.map((r) => /\s올림:.*$/.exec(r.memo)?.[0]).find(Boolean);
+      const kept = list.find((r) => !hooks.includes(r));
+      if (tail && !/\s올림:/.test(kept.memo)) kept.memo += tail;
+      hooks.forEach((r) => drop.add(r));
+    } else if (hooks.length === 1) {
       if (bare(hooks[0])) auto.add(hooks[0]);
     } else hooks.slice(0, -1).forEach((r) => drop.add(r));
   }
@@ -322,6 +334,8 @@ export function summarize(target, costMap, agentCorrections, { all = target, sin
     costKnown: c.costKnown,
     costUnknown: c.costUnknown,
     costAvg: c.costKnown ? c.costSum / c.costKnown : null,
+    secSum: c.secSum,
+    secN: c.secN,
     avgSeconds: c.secN ? Math.round(c.secSum / c.secN) : null,
   });
   const list = [...cells.values()].sort((a, b) => a.def.localeCompare(b.def) || a.kind.localeCompare(b.kind));
@@ -371,7 +385,9 @@ export function unknownModelSummary(costMap) {
 // costFails는 일 종류마다 비용 실패(costFailHistory)한 시험 [{cellDef, def}]이다. 사다리는 모델과 effort를 한 줄로 섞어 low의 바로 아래가 늘 다른 모델의 high라서,
 // 시험한 정의가 비용으로 실패했으면(원래 칸이 이 칸보다 같거나 비쌌던 때) 그 정의를 다시 보내지 않고 같은 모델에서 effort만 한 칸 낮춘 정의로 시험한다.
 // 그 정의도 실패했으면 한 칸 더 낮추고, 더 없으면 후보에서 뺀다. 돌려주는 to는 다음에 시험할 정의다.
-export function downCandidates(all, correctionsByAgent, pinnedCells = new Set(), floors = new Map(), costFails = new Map()) {
+// cellOf는 일 종류마다 지금 표 칸의 정의다. 있으면 그 칸의 정의로 돈 기록만 후보로 낸다.
+// 왜: 시험 표시는 지금 표 칸에만 붙일 수 있는데, 옮기기 전 정의의 옛 기록까지 후보 99줄로 찍혀 회고 여섯 번이 손으로 거르다 시험을 거의 붙이지 못했다. 표를 못 읽으면(null) 거르지 않는다.
+export function downCandidates(all, correctionsByAgent, pinnedCells = new Set(), floors = new Map(), costFails = new Map(), cellOf = null) {
   const corrected = (r) => r.agentId && (correctionsByAgent.get(r.agentId) ?? 0) > 0;
   const groups = new Map();
   for (const r of all) {
@@ -379,6 +395,8 @@ export function downCandidates(all, correctionsByAgent, pinnedCells = new Set(),
     if (!groups.has(cellKey(r))) groups.set(cellKey(r), []);
     groups.get(cellKey(r)).push(r);
   }
+  // 고정은 일에 붙는 표시라, 그 일이 짝 시험이나 올림으로 다른 정의에서 돈 기록도 뺀다.
+  const pinnedKinds = new Set([...pinnedCells].map((key) => key.split('\u0000')[1]));
   const down = [];
   for (const rows of groups.values()) {
     const { def, kind } = rows[0];
@@ -386,7 +404,8 @@ export function downCandidates(all, correctionsByAgent, pinnedCells = new Set(),
     // 사다리 밖 정의(Explore 등 키트 정의가 아닌 에이전트)는 표의 칸이 아니라 바로 아래 칸을 가리킬 수 없다.
     if (defRank(def) === null) continue;
     if (def === ALWAYS_OPUS_DEF && kind.includes(ALWAYS_OPUS_KIND)) continue;
-    if (pinnedCells.has(cellKey(rows[0]))) continue;
+    if (pinnedKinds.has(kind)) continue;
+    if (cellOf && cellOf.get(kind) !== def) continue;
     const blocked = (to) => (costFails.get(kind) ?? []).some((f) => f.def === to && defRank(f.cellDef) !== null && defRank(def) <= defRank(f.cellDef));
     let to = lowerDef(def);
     while (to !== null && blocked(to)) to = sameModelLower(to);
@@ -592,7 +611,7 @@ export function isTrivial(text) {
   return /^[a-e]$/.test(bare) || /^\d$/.test(bare) || /^q\d+([a-e]|\d)$/.test(bare) || TRIVIAL_REPLIES.has(bare);
 }
 
-function textOf(content) {
+export function textOf(content) {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
   return content.filter((b) => b?.type === 'text').map((b) => b.text ?? '').join('');
@@ -600,7 +619,23 @@ function textOf(content) {
 
 // 대화 기록의 사람 메시지는 origin.kind가 human이다. origin 없이 turnOrigin만 human인 줄도 있는데, 대부분 `!` 명령의 출력(<bash-stdout> 등)이라
 // 이 꼴은 Claude Code가 넣은 글 접두사가 아니고 도구 결과가 아닌 것만 받는다.
-function isHumanTurn(o, text) {
+// 다른 세션이 터미널에 대신 친 말은 사람이 친 것처럼 남는다. 앞에 붙은 머리로 가려 사용자 말로 세지 않는다.
+export const FROM_ORCHESTRATOR = /^\s*(?:<pasted_content[^>]*>\s*)?(?:\[총괄\]|총괄\s*:|You are working inside Orca)/;
+// 탭을 띄울 때 넣는 첫 지시와 총괄에게 울리는 알림도 터미널에 친 글로 남아 origin이 human이다. 세면 사람 말 수가 부풀어 사람 말당 숫자가 모두 낮게 찍힌다.
+const TAB_BRIEF = /^\s*\S*\/\S+ 파일의 지시를 읽고 그대로 하세요\.?\s*$/;
+const ORCHESTRATION_BELL = /You have \d+ orchestration messages?\. Run `orca orchestration check[^`]*`\.?/g;
+// 알림은 사용자가 쓰던 글 뒤에 붙어 함께 보내지기도 해서 알림 몫만 걷는다.
+export const humanPart = (text) => text.replace(ORCHESTRATION_BELL, '');
+// 일하는 중에 사용자가 친 말은 user 줄이 아니라 queued_command 첨부로 남는다. 사용자 말을 읽는 곳은 이 함수를 거쳐 user 줄로 읽는다(거르지 않으면 사용자 말의 다섯 가운데 하나가 빠진다).
+export function unqueue(o) {
+  const q = o?.type === 'attachment' ? o.attachment : null;
+  if (q?.type !== 'queued_command' || q.origin?.kind !== 'human') return o;
+  return { ...o, type: 'user', origin: q.origin, message: { role: 'user', content: q.prompt } };
+}
+export function isHumanTurn(o, text) {
+  if (o.isCompactSummary || o.promptSource === 'sdk') return false;
+  const own = humanPart(text);
+  if (FROM_ORCHESTRATOR.test(own) || TAB_BRIEF.test(own) || (text.trim() && !own.trim())) return false;
   if (o.origin?.kind === 'human') return true;
   if (o.origin != null || o.turnOrigin !== 'human' || o.toolUseResult) return false;
   const lower = text.trim().toLowerCase();
@@ -625,7 +660,8 @@ export function extractMessages(lines, since) {
     ended.push(id);
   };
 
-  for (const o of lines) {
+  for (const line of lines) {
+    const o = unqueue(line);
     const content = o.message?.content;
     if (o.type === 'assistant' && Array.isArray(content)) {
       for (const b of content) {
@@ -647,8 +683,9 @@ export function extractMessages(lines, since) {
       if (typeof r.status === 'string' && !SPAWN_STATUSES.has(r.status)) end(agentId);
     }
 
-    const text = textOf(content);
-    if (isHumanTurn(o, text)) {
+    const raw = textOf(content);
+    const text = humanPart(raw);
+    if (isHumanTurn(o, raw)) {
       if (!text.trim()) continue;
       const repeated = isResend(lastHuman, text.trim());
       const doneAgents = ended.slice(-MAX_ENDED).map((id) => agents.get(id));
@@ -743,7 +780,8 @@ export function extractRepeatItems(lines, since) {
     return item;
   };
 
-  for (const o of lines) {
+  for (const line of lines) {
+    const o = unqueue(line);
     const content = o.message?.content;
     if (o.type === 'assistant' && Array.isArray(content)) {
       if (beforeSince(o)) continue;
@@ -894,7 +932,7 @@ export function checkRouting({ cells, usage, descriptions, removedDefs = [] }) {
   for (const c of cells) {
     const def = `${c.model}-${c.effort}`;
     for (const kind of c.kinds) addTo(owners, kind, def);
-    for (const t of c.trials ?? []) addTo(trials, t.kind, t.def);
+    for (const t of [...(c.trials ?? []), ...(c.pairs ?? [])]) addTo(trials, t.kind, t.def);
     if (c.kinds.length) wanted.set(def, c.kinds);
   }
 
@@ -971,11 +1009,14 @@ export function parseSnapshot(text) {
 
 // 표의 시험 표시 하나를 그 구간 기록(rows)으로 판정한다. 대기는 그 정의와 일 종류 기록이 없음, 보냄은 있음이다.
 // 보낸 순서대로 COST_TRIAL_MAX건까지가 판정 대상이다. 그 가운데 하나라도 올림이나 정정이 있으면 건수와 상관없이 바로 실패이고 내림 실패(downFail)로 센다.
+// 시험 뒤에 온 같은 일 종류의 다른 정의 줄 메모에 `올림: <앞 정의와 실패 까닭>`의 앞 정의가 시험 정의이면(usage-autolog.js가 지시문에서 옮김) 앞 결과를 되돌려 다시 보낸 것이라, 시험 줄이 ok로 남았어도 실패다. 까닭 글에 뒤이어 나오는 다른 정의 이름은 보지 않는다.
 // 비용은 대상 건의 중앙값을 원래 칸의 그 구간 평균과 견준다. COST_SIMILAR_RATIO 넘게 낮으면 통과, 넘게 높으면 실패(costFail)다. 한 건의 우연으로 칸을 옮기거나 막지 않으려는 것이다.
 // 비용이 그 안이면 비슷한 것이라 걸린 시간(사용 기록의 초 열)의 중앙값이 원래 칸 평균보다 짧으면 통과, 아니면 실패다. 결과가 같고 비용이 비슷하면 빠른 쪽이 낫기 때문이다.
 // 비용 쪽(costFail)과 속도 쪽 실패는 결과가 모자란 것이 아니라 내림 실패로 세지 않는다. 다만 costFail은 costFailHistory가 모아 같은 모델을 다시 내려 보내지 않는 데 쓴다.
 // 대상이 COST_TRIAL_MIN건보다 적으면 비용을 판정하지 않고 '모으는 중'이다(표시를 두고 더 보낸다). 재지시는 지시문 탓이라 판정 불가이고, 비용이나 (비슷할 때) 시간을 모르면 비교할 수 없어 판정 불가다.
-export function trialVerdict(trial, rows, costMap = new Map(), correctionsByAgent = new Map()) {
+// history는 그 구간 앞의 기록이다. 원래 칸이 구간 안에 기록이 없을 때만 history의 그 칸 마지막 BASELINE_FALLBACK건을 원래 칸 평균(비용과 시간)으로 쓰고 baselineFrom을 '앞 기록'으로 남긴다.
+const resentFrom = (memo) => /(?:haiku|sonnet|opus|fable)-(?:xhigh|high|medium|low)/.exec(/\s올림:(.*)$/.exec(memo ?? '')?.[1] ?? '')?.[0];
+export function trialVerdict(trial, rows, costMap = new Map(), correctionsByAgent = new Map(), history = []) {
   const sent = rows.filter((r) => r.def === trial.def && r.kind === trial.kind);
   if (!sent.length) return { ...trial, state: '대기', verdict: null, downFail: false, sentAgents: 0 };
   const units = new Map();
@@ -989,19 +1030,25 @@ export function trialVerdict(trial, rows, costMap = new Map(), correctionsByAgen
   const corrected = (lines) => lines[0].agentId && (correctionsByAgent.get(lines[0].agentId) ?? 0) > 0;
   const failed = judged.find((lines) => lines.some((r) => r.result === '올림') || corrected(lines));
   if (failed) return { ...base, agentId: failed[0].agentId, verdict: '실패', downFail: true, reason: '올림 또는 정정' };
+  const resent = rows.find((r) => r.kind === trial.kind && r.def !== trial.def && r.line > judged[0][0].line && resentFrom(r.memo) === trial.def);
+  if (resent) return { ...base, verdict: '실패', downFail: true, reason: `다시 보낸 지시(${resent.agentId})의 올림 줄이 ${trial.def}를 가리킴` };
   if (judged.some((lines) => lines.some((r) => r.result === '재지시'))) return { ...base, verdict: '판정 불가', reason: '재지시(지시문 탓)' };
   if (judged.length < COST_TRIAL_MIN) return { ...base, verdict: '모으는 중', reason: `시험 ${judged.length}건, 비용은 ${COST_TRIAL_MIN}~${COST_TRIAL_MAX}건의 중앙값으로 판정` };
   const costs = judged.map((lines) => (lines[0].agentId ? costMap.get(lines[0].agentId)?.cost ?? null : null)).filter((x) => x !== null);
   const cost = costs.length >= COST_TRIAL_MIN ? median(costs) : null;
-  const baseline = trial.cellDef ? summarize(rows.filter((r) => r.def === trial.cellDef && r.kind === trial.kind), costMap, new Map()).total.costAvg : null;
+  const inCell = (list) => list.filter((r) => r.def === trial.cellDef && r.kind === trial.kind);
+  const windowBase = trial.cellDef ? inCell(rows) : [];
+  const baseRows = windowBase.length ? windowBase : trial.cellDef ? inCell(history).slice(-BASELINE_FALLBACK) : [];
+  const baselineFrom = windowBase.length || !baseRows.length ? '구간' : '앞 기록';
+  const baseline = baseRows.length ? summarize(baseRows, costMap, new Map()).total.costAvg : null;
   if (cost === null) return { ...base, verdict: '판정 불가', reason: `시험 ${judged.length}건 가운데 비용을 아는 건이 ${costs.length}건`, cost, baseline };
   if (baseline === null) return { ...base, verdict: '판정 불가', reason: '원래 칸의 회고 구간 비용 없음', cost, baseline };
-  const priced = { ...base, cost, baseline };
+  const priced = { ...base, cost, baseline, baselineFrom };
   if (cost < baseline * (1 - COST_SIMILAR_RATIO)) return { ...priced, verdict: '통과' };
   if (cost > baseline * (1 + COST_SIMILAR_RATIO)) return { ...priced, verdict: '실패', costFail: true, reason: '비용이 줄지 않음' };
   const known = (list) => list.map((r) => r.seconds).filter((x) => x !== null);
   const trialSecs = judged.map((lines) => known(lines)).filter((x) => x.length).map((x) => x.reduce((a, b) => a + b, 0));
-  const baseSecs = known(rows.filter((r) => r.def === trial.cellDef && r.kind === trial.kind));
+  const baseSecs = known(baseRows);
   const seconds = trialSecs.length >= COST_TRIAL_MIN ? median(trialSecs) : null;
   const baselineSeconds = baseSecs.length ? baseSecs.reduce((a, b) => a + b, 0) / baseSecs.length : null;
   const timed = { ...priced, seconds, baselineSeconds };
@@ -1027,9 +1074,10 @@ export function undecidedRuns(parsed, costMap = new Map(), correctionsByAgent = 
     const next = new Map();
     if (snap && prev) {
       const rows = parsed.all.filter((x) => x.line > prevCutoff && x.line <= r.cutoff);
+      const before = parsed.all.filter((x) => x.line <= prevCutoff);
       for (const t of prev.trials) {
         const key = undecidedKey(t);
-        const v = trialVerdict(t, rows, costMap, correctionsByAgent);
+        const v = trialVerdict(t, rows, costMap, correctionsByAgent, before);
         const n = v.verdict === '판정 불가' ? (runs.get(key) ?? 0) + 1 : v.state === '대기' || v.verdict === '모으는 중' ? runs.get(key) ?? 0 : 0;
         if (n && snap.trials.some((x) => x.kind === t.kind && x.def === t.def)) next.set(key, n);
       }
@@ -1039,6 +1087,30 @@ export function undecidedRuns(parsed, costMap = new Map(), correctionsByAgent = 
     prevCutoff = r.cutoff;
   }
   return runs;
+}
+// 표 모양에 이어 남은 시험 표시마다, 표시가 이번 회고 앞의 IDLE_RETROS-1번 회고에 이어 남아 있었으면 그 앞 회고의 끝 뒤(이번 회고 포함 IDLE_RETROS번 동안)
+// 그 칸(일 종류, 정의 무관)에 온 일이 몇 명인지 세어 IDLE_MIN_AGENTS명 아래인 시험만 돌려준다. 오래된 표시도 지금 굶는지를 보려고 붙은 뒤 전체가 아니라 가장 가까운 회고 구간만 본다.
+// 표 모양이 없는 회고 표시는 건너뛰고, 표시가 한 번 사라지면 다시 붙을 때부터 센다. 통과나 실패가 난 시험은 그 판정이 처리하므로 뺀다.
+export function idleTrials(parsed, verdicts) {
+  const seen = new Map();
+  let prevKeys = new Set();
+  for (const r of parsed.retros ?? []) {
+    if (!r.snapshot) continue;
+    const keys = new Set(r.snapshot.trials.map(undecidedKey));
+    for (const key of keys) seen.set(key, prevKeys.has(key) ? [...(seen.get(key) ?? []), r.cutoff] : [r.cutoff]);
+    for (const key of [...seen.keys()]) if (!keys.has(key)) seen.delete(key);
+    prevKeys = keys;
+  }
+  const out = [];
+  for (const v of verdicts) {
+    if (v.verdict === '통과' || v.verdict === '실패') continue;
+    const cutoffs = seen.get(undecidedKey(v));
+    if (!cutoffs || cutoffs.length < IDLE_RETROS) continue;
+    const from = cutoffs[cutoffs.length - IDLE_RETROS];
+    const agents = new Set(parsed.all.filter((x) => x.kind === v.kind && x.line > from).map((x) => x.agentId ?? `줄${x.line}`)).size;
+    if (agents < IDLE_MIN_AGENTS) out.push({ ...v, retros: IDLE_RETROS, agents });
+  }
+  return out;
 }
 export const undecidedKey = (t) => `${t.kind}\u0000${t.def}`;
 
@@ -1105,12 +1177,12 @@ export function downFailHistory(parsed, costMap = new Map(), correctionsByAgent 
 
 // 일 종류마다 비용 실패한 시험을 회고 표시의 표 모양으로 모은다(downFailHistory와 같은 구간 나누기). 시험 표시는 판정과 함께 지워져 표에 남지 않으므로
 // 다음에 같은 정의로 또 내려 보내지 않으려면 이 기록이 필요하다. 이번 회고에서 막 판정한 시험(currentVerdicts)도 아직 표 모양에 없으니 함께 넣는다.
-// 열쇠는 일 종류이고 값은 [{cellDef, def, date}]다. 최저선 아래 다시 시험은 뺀다.
+// 열쇠는 일 종류이고 값은 [{cellDef, def, date, model}]다. 최저선 아래 다시 시험은 뺀다. 그 정의의 모델에 더 새 버전이 돌기 시작했으면 옛 버전의 비용 실패는 빼, 새 버전으로 다시 시험할 수 있게 한다.
 export function costFailHistory(parsed, costMap = new Map(), correctionsByAgent = new Map(), currentVerdicts = []) {
   const fails = new Map();
-  const add = (t, date) => {
-    const list = fails.get(t.kind) ?? [];
-    if (!list.some((f) => f.cellDef === t.cellDef && f.def === t.def)) list.push({ cellDef: t.cellDef, def: t.def, date });
+  const add = (t, date, agentId) => {
+    const list = (fails.get(t.kind) ?? []).filter((f) => f.cellDef !== t.cellDef || f.def !== t.def);
+    list.push({ cellDef: t.cellDef, def: t.def, date, model: costMap.get(agentId)?.model ?? null });
     fails.set(t.kind, list);
   };
   let prev = null;
@@ -1120,16 +1192,24 @@ export function costFailHistory(parsed, costMap = new Map(), correctionsByAgent 
     if (prev && snap) {
       const date = /^\d{4}-\d{2}-\d{2}/.test(r.at) ? r.at.slice(0, 10) : '';
       const rows = parsed.all.filter((x) => x.line > prevCutoff && x.line <= r.cutoff);
+      const before = parsed.all.filter((x) => x.line <= prevCutoff);
       for (const t of prev.trials) {
         if (isRetrial(t.kind, t.def, prev.floors)) continue;
-        if (trialVerdict(t, rows, costMap, correctionsByAgent).costFail) add(t, date);
+        const v = trialVerdict(t, rows, costMap, correctionsByAgent, before);
+        if (v.costFail) add(t, date, v.agentId);
       }
     }
     prev = snap;
     prevCutoff = r.cutoff;
   }
   const floors = prev?.floors ?? new Map();
-  for (const v of currentVerdicts) if (v.costFail && !isRetrial(v.kind, v.def, floors)) add(v, '');
+  for (const v of currentVerdicts) if (v.costFail && !isRetrial(v.kind, v.def, floors)) add(v, '', v.agentId);
+  const latest = latestVersions(costMap);
+  for (const [kind, list] of fails) {
+    const kept = list.filter((f) => !isOlderVersion(f.model, latest.get(modelOf(f.def))?.model));
+    if (kept.length) fails.set(kind, kept);
+    else fails.delete(kind);
+  }
   return fails;
 }
 
@@ -1228,10 +1308,11 @@ export function retrialHistory(parsed, costMap = new Map(), correctionsByAgent =
       if (prev) {
         const date = /^\d{4}-\d{2}-\d{2}/.test(r.at) ? r.at.slice(0, 10) : '';
         const rows = parsed.all.filter((x) => x.line > prevCutoff && x.line <= r.cutoff);
+      const before = parsed.all.filter((x) => x.line <= prevCutoff);
         for (const t of prev.trials) {
           const s = state.get(t.kind);
           if (!s || !isRetrial(t.kind, t.def, prev.floors)) continue;
-          const v = trialVerdict(t, rows, costMap, correctionsByAgent);
+          const v = trialVerdict(t, rows, costMap, correctionsByAgent, before);
           if (v.verdict === '판정 불가') {
             s.undecided = (s.undecided ?? 0) + 1;
             if (s.undecided < UNDECIDED_LIMIT) continue;
@@ -1252,6 +1333,162 @@ export function retrialHistory(parsed, costMap = new Map(), correctionsByAgent =
     prevCutoff = r.cutoff;
   });
   return state;
+}
+
+// 모델 ID에서 계열과 버전을 읽는다. 공급자 ARN처럼 꼴이 다르거나 정의의 모델이 아닌 계열(메인 모델을 물려받은 Fable 등)은 null이다.
+const versionOf = (model) => {
+  const m = typeof model === 'string' ? baseModel(model).match(/^claude-(opus|sonnet|haiku)-(\d+(?:-\d+)*)$/) : null;
+  return m ? { family: m[1], numbers: m[2].split('-').map(Number) } : null;
+};
+const compareVersions = (a, b) => {
+  for (let i = 0; i < Math.max(a.numbers.length, b.numbers.length); i++) {
+    const d = (a.numbers[i] ?? 0) - (b.numbers[i] ?? 0);
+    if (d) return d;
+  }
+  return 0;
+};
+const isOlderVersion = (model, than) => {
+  const a = versionOf(model);
+  const b = versionOf(than);
+  return Boolean(a && b && a.family === b.family && compareVersions(a, b) < 0);
+};
+
+// 계열마다 비용 기록에 나온 가장 높은 버전과 그 버전이 처음 돈 날. 정의가 별칭만 적어 새 버전으로 저절로 바뀌므로, 바뀐 때는 이 기록으로만 안다.
+// 정의가 아니라 계열로 모은다. 최저선 아래나 시험이 막힌 정의는 새 버전으로 돌 일이 없어 정의별로 보면 바뀐 것이 안 보인다.
+export function latestVersions(costMap) {
+  const latest = new Map();
+  for (const c of costMap.values()) {
+    const v = versionOf(c.model);
+    if (!v) continue;
+    const best = latest.get(v.family);
+    const d = best ? compareVersions(v, best.version) : 1;
+    const date = c.date ?? '';
+    if (d > 0) latest.set(v.family, { model: baseModel(c.model), version: v, since: date });
+    else if (d === 0 && date && (!best.since || date < best.since)) best.since = date;
+  }
+  return latest;
+}
+
+const dayBefore = (date, days) => {
+  const d = new Date(`${date}T00:00:00Z`);
+  return Number.isNaN(d.getTime()) ? '' : new Date(d.getTime() - days * 86400000).toISOString().slice(0, 10);
+};
+
+// 표 칸의 기록을 에이전트마다 하나로 모은다. 비용 기록이 없으면 어느 버전으로 돌았는지 몰라 뺀다. 정정은 agentTally와 같게 그 에이전트의 마지막 줄 칸에만 붙인다.
+function cellRuns(all, costMap, correctionsByAgent = new Map()) {
+  const last = lastLineByAgent(all);
+  const cells = new Map();
+  for (const r of all) {
+    const c = r.auto || !r.agentId ? null : costMap.get(r.agentId);
+    if (!c) continue;
+    const runs = cells.get(cellKey(r)) ?? new Map();
+    const run = runs.get(r.agentId) ?? { model: c.model, date: c.date ?? '', cost: c.cost, seconds: c.seconds, failed: false };
+    run.line = r.line;
+    if (r.result === '올림' || (last.get(r.agentId) === r && (correctionsByAgent.get(r.agentId) ?? 0) > 0)) run.failed = true;
+    runs.set(r.agentId, run);
+    cells.set(cellKey(r), runs);
+  }
+  return new Map([...cells].map(([key, runs]) => [key, [...runs.values()]]));
+}
+
+// 그 일이 지금 칸으로 옮겨 온 회고의 기록 끝(줄 번호). 옮긴 적이 없으면 0이다. 표를 회고 밖에서 옮겼으면 마지막 회고의 끝으로 본다.
+function movedAt(retros, kind, def) {
+  let since = 0;
+  let prev = null;
+  for (const r of retros) {
+    const now = r.snapshot?.cells.get(kind);
+    if (!now) continue;
+    if (now === def && prev && prev !== def) since = r.cutoff;
+    if (now !== def) since = r.cutoff;
+    prev = now;
+  }
+  return since;
+}
+
+export const SHIFT_MIN_RUNS = 5;
+export const SHIFT_OLD_RUNS = 20;
+export const SHIFT_DAYS = 60;
+export const SHIFT_COST_RATIO = 0.3;
+
+// 새 모델 버전이 돌기 시작한 뒤 SHIFT_DAYS일 동안, 표 칸마다 옛 버전(바로 앞 버전의 마지막 SHIFT_OLD_RUNS명)과 새 버전의 실패율, 비용, 시간을 견준다.
+// 올리기 후보는 회고 한 구간만 보아 새 버전의 실패가 구간에 나뉘면 놓치므로, 새 버전 전체로 세고 옛 버전보다 실패율이 높을 때만 나빠짐으로 본다.
+// 다만 그 일이 지금 칸으로 옮겨 온 뒤의 기록만 센다. 이미 올려서 처리한 실패로 되돌아온 칸을 또 올리지 않게 하려는 것이다.
+// 비용은 일의 크기에 따라 흔들려 SHIFT_COST_RATIO를 넘을 때만 싸짐과 비싸짐으로 부른다.
+export function modelShift({ cells = [], all = [], retros = [], costMap = new Map(), correctionsByAgent = new Map(), today }) {
+  const latest = latestVersions(costMap);
+  const runsOf = cellRuns(all, costMap, correctionsByAgent);
+  const rows = [];
+  let gathering = 0;
+  for (const c of cells) {
+    const now = latest.get(c.model);
+    if (!now || now.since < dayBefore(today, SHIFT_DAYS)) continue;
+    const def = `${c.model}-${c.effort}`;
+    for (const kind of c.kinds) {
+      const runs = runsOf.get(cellKey({ def, kind })) ?? [];
+      const older = runs.filter((r) => isOlderVersion(r.model, now.model));
+      if (!older.length) continue;
+      const prev = older.map((r) => baseModel(r.model)).reduce((a, b) => (isOlderVersion(a, b) ? b : a));
+      const before = older.filter((r) => baseModel(r.model) === prev).slice(-SHIFT_OLD_RUNS);
+      if (before.length < SHIFT_MIN_RUNS) continue;
+      const since = movedAt(retros, kind, def);
+      const after = runs.filter((r) => baseModel(r.model) === now.model && r.line > since);
+      if (after.length < SHIFT_MIN_RUNS) {
+        gathering++;
+        continue;
+      }
+      const side = (list) => {
+        const known = (key) => list.map((r) => r[key]).filter((x) => x !== null && x !== undefined);
+        const fails = list.filter((r) => r.failed).length;
+        return { runs: list.length, fails, ratio: fails / list.length, cost: known('cost').length ? median(known('cost')) : null, seconds: known('seconds').length ? median(known('seconds')) : null };
+      };
+      const [a, b] = [side(before), side(after)];
+      const worse = b.fails >= UP_MIN_COUNT && b.ratio >= UP_MIN_RATIO && b.ratio > a.ratio;
+      const change = a.cost && b.cost !== null ? b.cost / a.cost - 1 : null;
+      const verdict = worse ? '나빠짐' : change === null ? '비용 모름' : change > SHIFT_COST_RATIO ? '비싸짐' : change < -SHIFT_COST_RATIO ? '싸짐' : '비슷';
+      rows.push({ def, kind, from: prev, to: now.model, before: a, after: b, verdict });
+    }
+  }
+  return { rows: rows.sort((x, y) => Number(y.verdict === '나빠짐') - Number(x.verdict === '나빠짐') || y.after.runs - x.after.runs || x.kind.localeCompare(y.kind)), gathering };
+}
+
+export const PAIR_DAYS = 30;
+export const PAIR_MIN_RUNS = 12;
+export const PAIR_NEED = 3;
+export const PAIR_AT_ONCE = 3;
+const PAIR_SHORT_LIMIT = 2;
+
+export const parsePairs = (text) => splitLines(text).map((l) => l.split('\t')).filter((c) => c.length >= 9 && c[0] !== '시각')
+  .map((c) => ({ kind: kindNameOf(c[1]), sides: [{ def: c[3], cost: Number(c[4]), quality: c[5], agentId: c[10] || null }, { def: c[6], cost: Number(c[7]), quality: c[8], agentId: c[11] || null }] }));
+
+// 「(고정)」 칸을 바로 아래 정의와 짝 시험할 차례를 지난 PAIR_DAYS일 비용이 큰 순으로 낸다. 이 칸들은 놓쳐도 신호가 없어 기록만으로는 내릴 수 있는지 알 수 없다.
+// 그동안 PAIR_MIN_RUNS번보다 적게 돈 칸은 시험에 더 드는 PAIR_NEED번 값을 내려서 아끼는 값으로 돌려받기 어려워 뺀다.
+// 짝은 두 에이전트가 모두 지금 버전으로 돈 것만 세어 새 버전마다 다시 시험한다. 새 버전이 나온 날에는 두 버전이 섞여 돌아 날짜로는 가를 수 없다.
+// 아래 정의는 스스로 「통과」여야 근거가 된다. 둘 다 모자란 짝은 내려도 된다는 뜻이 아니다. 지금 버전으로 그 일을 아래 정의에 보냈다 실패한 적이 있으면 짝이 좋아도 유지한다.
+export function pairQueue({ cells = [], all = [], costMap = new Map(), correctionsByAgent = new Map(), pairs = [], today }) {
+  const latest = latestVersions(costMap);
+  const runsOf = cellRuns(all, costMap, correctionsByAgent);
+  const isLatest = (model, def) => typeof model === 'string' && baseModel(model) === latest.get(modelOf(def))?.model;
+  const from = dayBefore(today, PAIR_DAYS);
+  const out = [];
+  for (const c of cells) {
+    const def = `${c.model}-${c.effort}`;
+    const to = lowerDef(def);
+    if (!to) continue;
+    for (const kind of c.pinned) {
+      if (kind.includes(ALWAYS_OPUS_KIND) && modelOf(to) !== 'opus') continue;
+      const runs = (runsOf.get(cellKey({ def, kind })) ?? []).filter((r) => r.date >= from);
+      if (runs.length < PAIR_MIN_RUNS) continue;
+      const done = pairs.filter((p) => p.kind === kind && p.sides.every((s) => isLatest(costMap.get(s.agentId)?.model, s.def)))
+        .map((p) => ({ now: p.sides.find((s) => s.def === def), low: p.sides.find((s) => s.def === to) })).filter((p) => p.now && p.low);
+      const short = done.filter((p) => p.low.quality !== '통과').length;
+      const failedLow = (runsOf.get(cellKey({ def: to, kind })) ?? []).some((r) => r.failed && isLatest(r.model, to));
+      const worse = failedLow || short >= PAIR_SHORT_LIMIT || done.some((p) => p.low.quality === '실패');
+      const cheaper = done.length > 0 && median(done.map((p) => p.low.cost)) < median(done.map((p) => p.now.cost)) * (1 - COST_SIMILAR_RATIO);
+      const verdict = worse ? '유지(아래 칸이 모자람)' : done.length < PAIR_NEED ? '시험할 차례' : cheaper ? '내림' : '유지(비용이 줄지 않음)';
+      out.push({ kind, def, to, runs: runs.length, spent: runs.reduce((s, r) => s + (r.cost ?? 0), 0), pairs: done.length, verdict });
+    }
+  }
+  return out.sort((a, b) => b.spent - a.spent || a.kind.localeCompare(b.kind));
 }
 
 // 그 정의로 마지막에 돈 모델 ID. 비용 기록에서 날짜가 가장 늦은 줄이고, 모델을 모르면 없는 것으로 본다.
@@ -1291,7 +1528,7 @@ export function retrialPlan({ states = new Map(), retroCount = 0, floors = new M
     if (below) {
       const lastFail = all.findLast((r) => r.def === below && r.kind === kind && (r.result === '올림' || corrected(r.agentId)));
       const from = lastFail?.agentId ? costMap.get(lastFail.agentId)?.model : null;
-      const to = latestModel(costMap, below);
+      const to = latestVersions(costMap).get(modelOf(below))?.model ?? latestModel(costMap, below);
       if (from && from !== '?' && to && baseModel(from) !== baseModel(to)) modelChange = { from, to };
     }
     const item = { kind, cellDef, floor, def: below, interval: s.interval, remaining, last: s.last, pending: v ?? null, modelChange, records: all.filter((r) => r.kind === kind).length };
@@ -1302,6 +1539,28 @@ export function retrialPlan({ states = new Map(), retroCount = 0, floors = new M
   candidates.sort((a, b) => Number(Boolean(b.modelChange)) - Number(Boolean(a.modelChange)) || b.records - a.records || a.kind.localeCompare(b.kind));
   const byKind = (a, b) => a.kind.localeCompare(b.kind);
   return { proposal: candidates[0] ?? null, deferred: candidates.slice(1), waits: waits.sort(byKind), lowerFloor: lowerFloor.sort(byKind) };
+}
+
+// 표에 없으면서 끝의 번호만 다른 이름(「채점 1」, 「채점 2」, 「pc 1-3」)의 행을 정의마다 한 줄로 접는다. 보여 주는 표에만 쓰고 판정에는 접지 않은 행을 쓴다.
+// 왜: Workflow 스크립트가 에이전트마다 번호를 붙인 이름을 주어, 한 회고 구간 209건이 표 160줄 남짓으로 늘어 읽는 양만 컸다.
+// 전제: 표에 있는 이름은 끝이 숫자여도 접지 않는다. 짝이 하나뿐이면 원래 이름 그대로 둔다.
+export function foldNumbered(rows, known) {
+  const groups = new Map();
+  for (const r of rows) {
+    const base = known.has(r.kind) ? r.kind : r.kind.replace(/\s\d+(?:-\d+)?$/, '');
+    const key = `${r.def}\u0000${base === r.kind ? '=' : '#'}${base}`;
+    if (!groups.has(key)) groups.set(key, { base, list: [] });
+    groups.get(key).list.push(r);
+  }
+  return [...groups.values()].map(({ base, list }) => {
+    if (list.length === 1) return list[0];
+    const sum = (k) => list.reduce((s, r) => s + r[k], 0);
+    const row = { ...list[0], kind: `${base} (번호 ${list.length}개)` };
+    for (const k of ['count', 'ok', 'redo', 'up', 'corrections', 'costSum', 'paired', 'costKnown', 'costUnknown', 'secSum', 'secN']) row[k] = sum(k);
+    row.costAvg = row.costKnown ? row.costSum / row.costKnown : null;
+    row.avgSeconds = row.secN ? Math.round(row.secSum / row.secN) : null;
+    return row;
+  });
 }
 
 // 표에 없는 일 종류를 일 이름별로 묶는다. summarize 행(정의, 일 종류별)을 받아 이름 하나로 합친다.
@@ -1360,7 +1619,7 @@ export function usageLineFromArgs(argv, now = new Date()) {
   if (!isAbsolutePath(opts.project)) return { error: `--project는 세션을 시작한 폴더의 절대 경로여야 합니다: ${opts.project}` };
   if (opts.date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(opts.date)) return { error: `--date는 YYYY-MM-DD 꼴이어야 합니다: ${opts.date}` };
   // 메모 첫 낱말이 agentId여야 훅이 적은 줄과 짝을 지어 한 에이전트를 한 번 세고 비용을 붙인다.
-  // 사용법 글만으로는 지켜지지 않았다(2026-11-01~02 회고 구간 메인 줄 133개 가운데 116개가 agentId 없이 적혀 같은 에이전트가 두 줄로 세어지고 비용 짝이 빠짐).
+  // 사용법 글만으로는 지켜지지 않았다(메인 줄 133개 가운데 116개가 agentId 없이 적혀 같은 에이전트가 두 줄로 세어지고 비용 짝이 빠짐).
   if (!/^a(?:[0-9A-Za-z]+-)*[0-9a-f]+(\(|\s|$)/.test(opts.memo)) return { error: `--memo 첫머리에 Agent 결과의 agentId(a로 시작하는 16진수)를 적어야 합니다: ${opts.memo.slice(0, 40)}. 없으면 훅이 적은 줄과 짝을 못 지어 한 에이전트가 두 번 세어지고 비용이 붙지 않습니다` };
   for (const key of LOG_NUMBERS) {
     if (opts[key] !== undefined && opts[key] !== '-' && !/^\d+(\.\d+)?$/.test(opts[key])) return { error: `--${key}는 숫자 또는 -여야 합니다: ${opts[key]}` };
@@ -1622,7 +1881,7 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // 제안 목록(PROPOSALS.md)의 `## 제안` 절에서 항목 수를 센다. 항목은 `### ` 제목 하나씩이고, 본문에 `- 묻기: <여섯 종 중 하나>` 줄이 있으면 사용자에게 물을 것이다.
 // onlyAsk가 false(회사용)면 모든 항목을, true(개인용)면 묻기 줄이 있는 항목만 센다. `- 결과: 채택|기각` 줄이 붙은 항목은 이미 답한 것이라 두 방식 모두 세지 않는다.
 // project(정규화한 절대 경로)를 주면 제목에 다른 폴더의 절대 경로가 든 항목(다른 프로젝트 문서 검토)은 세지 않는다. 그 프로젝트 세션에서 묻게 하려는 것이다.
-// alsoHere(절대 경로 목록)에 든 폴더는 지금 세션 폴더처럼 센다. 키트 원본(kitSourcePath)은 따로 도는 세션이 없어, 빼면 그 안이 주인 없이 쌓였다(2026-11-08).
+// alsoHere(절대 경로 목록)에 든 폴더는 지금 세션 폴더처럼 센다. 키트 원본(kitSourcePath)은 따로 도는 세션이 없어, 빼면 그 안이 주인 없이 쌓였다.
 export function countPending(text, opts = {}) {
   return pendingTitles(text, opts).length;
 }
@@ -1672,8 +1931,8 @@ export function pendingTitles(text, { onlyAsk = false, ...rest } = {}) {
 }
 
 // 밀린 제안: 결과 줄이 없고 묻기 줄도 없는 열린 항목 가운데 나이가 days일 이상인 것. 개인용에서 처리할 주인이 없어 쌓이던 것을 회고가 꺼내려는 것이다.
-// 나이는 항목 안에서 처음 나오는 날짜(2026-11-08 꼴, 해가 없는 11-08 꼴은 now의 해로 보되 앞날이면 지난해)로 센다. 날짜가 없는 항목은 나이를 몰라 세지 않는다.
-// 영문자, 숫자, 밑줄, `#`, `/` 바로 뒤의 숫자 짝은 날짜로 보지 않는다. 문서 절 가리킴(`ads#2-10`)을 2월 10일로 읽어 하루 전에 쓴 제안을 273일 밀린 것으로 띄웠다(2026-11-10).
+// 나이는 항목 안에서 처음 나오는 날짜(연-월-일 꼴, 해가 없는 월-일 꼴은 now의 해로 보되 앞날이면 지난해)로 센다. 날짜가 없는 항목은 나이를 몰라 세지 않는다.
+// 영문자, 숫자, 밑줄, `#`, `/` 바로 뒤의 숫자 짝은 날짜로 보지 않는다. 문서 절 가리킴(`guide#2-10`)을 2월 10일로 읽어 하루 전에 쓴 제안을 오래 밀린 것으로 띄웠다.
 export const PROPOSAL_STALE_DAYS = 7;
 const DATE_IN_ITEM = /(?<![\w.#/-])(?:(\d{4})-)?(0?[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?![\d-])/g;
 export function itemDate(body, now = new Date()) {

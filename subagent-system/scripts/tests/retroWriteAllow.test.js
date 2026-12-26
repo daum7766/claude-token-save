@@ -20,7 +20,7 @@ function setup() {
 const write = (cfg, rel) => ({ agent_id: 'a', tool_name: 'Write', tool_input: { file_path: path.join(cfg, ...rel.split('/')) } });
 
 describe('retro-write-allow 보호 목록', () => {
-  it('U4-12 사용자 설정 문서, 깐 상태 기록, 보관한 설치 값은 회고 잠금이 있어도 허용하지 않는다', () => {
+  it('사용자 설정 문서, 깐 상태 기록, 보관한 설치 값은 회고 잠금이 있어도 허용하지 않는다', () => {
     const cfg = setup();
     const env = { CLAUDE_CONFIG_DIR: cfg };
     assert.equal(shouldAllow(write(cfg, 'docs/x.md'), env), true, '기존 판정: 문서 자리는 허용');
@@ -32,7 +32,7 @@ describe('retro-write-allow 보호 목록', () => {
     assert.equal(shouldAllow(write(cfg, 'subagent-system/config.json'), env), false, '기존 판정: config.json은 보호');
   });
 
-  it('U4-12 허용 자리가 넓어져도 막히도록 보호 목록에 이름이 올라 있다', () => {
+  it('허용 자리가 넓어져도 막히도록 보호 목록에 이름이 올라 있다', () => {
     for (const f of ['user_settings.md', 'subagent-system/bundles.lock.json', 'subagent-system/kept-values.json']) assert.ok(PROTECTED_FILES.includes(f), f);
   });
 });

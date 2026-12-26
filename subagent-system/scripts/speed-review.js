@@ -3,7 +3,7 @@
  * 회고의 병목 분석에 쓰는 자료와 속도 기록을 만든다.
  * 사용: node "$HOME/.claude/subagent-system/scripts/speed-review.js" --pick --out <파일>
  *       node "$HOME/.claude/subagent-system/scripts/speed-review.js" --measure "<대상>" --items "<항목> <초>, ..."
- *       node "$HOME/.claude/subagent-system/scripts/speed-review.js" --applied "<대상>" --what "속도 개선"|"측정 요청" --note "<요지>"
+ *       node "$HOME/.claude/subagent-system/scripts/speed-review.js" --applied "<대상>" --what "속도 개선"|"측정 요청"|"되돌림" --note "<요지>"
  *       node "$HOME/.claude/subagent-system/scripts/speed-review.js" --effects
  *       node "$HOME/.claude/subagent-system/scripts/speed-review.js" --breakdown [--since <ISO 시각 또는 YYYY-MM-DD>] [--top 3] [--kind "<일 종류>"]
  * --breakdown은 서브에이전트가 걸린 시간이 모델, 도구, 그 밖 중 어디에 드는지 일 종류별로 쪼갠다.
@@ -13,7 +13,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { RECORDS_DIR, CLAUDE_DIR, PROJECTS_ROOT, appendWithHeader, listSessions, splitLines } from './claudeProjectPaths.js';
+import { RECORDS_DIR, CLAUDE_DIR, PROJECTS_ROOT, agentSessionDir, agentTranscripts, appendWithHeader, findAgentTranscript, listSessions, splitLines } from './claudeProjectPaths.js';
 import { parseUsage, parseCorrections, extractSince, stripAnnex } from './subagentRetroHelpers.js';
 import { analyzeTranscript, fileHasLine } from './transcriptTiming.js';
 import {
@@ -24,6 +24,7 @@ import {
   parseSpeedLog,
   speedLogLine,
   pickTarget,
+  pickPair,
   measuredFirstTargets,
   effects,
   countBad,
@@ -37,11 +38,11 @@ import {
 const USAGE = [
   '사용: node "$HOME/.claude/subagent-system/scripts/speed-review.js" --pick --out <파일>',
   '      node "$HOME/.claude/subagent-system/scripts/speed-review.js" --measure "<대상>" --items "<항목> <초>, ..."',
-  '      node "$HOME/.claude/subagent-system/scripts/speed-review.js" --applied "<대상>" --what "속도 개선"|"측정 요청" --note "<요지>"',
+  '      node "$HOME/.claude/subagent-system/scripts/speed-review.js" --applied "<대상>" --what "속도 개선"|"측정 요청"|"되돌림" --note "<요지>"',
   '      node "$HOME/.claude/subagent-system/scripts/speed-review.js" --effects',
   '      node "$HOME/.claude/subagent-system/scripts/speed-review.js" --breakdown [--since <ISO 시각 또는 YYYY-MM-DD>] [--top 3] [--kind "<일 종류>"]',
 ].join('\n');
-const WHATS = ['속도 개선', '측정 요청'];
+const WHATS = ['속도 개선', '측정 요청', '되돌림'];
 const LONG_CALL_TOP = 15;
 const sizeOf = (c) => (c.kind === 'cell' ? c.agents.length : c.runs.length);
 
@@ -85,11 +86,7 @@ function agentIndex() {
   };
   for (const proj of ls(PROJECTS_ROOT)) {
     for (const session of ls(path.join(PROJECTS_ROOT, proj))) {
-      const sub = path.join(PROJECTS_ROOT, proj, session, 'subagents');
-      for (const f of ls(sub)) {
-        const m = f.match(/^agent-(.+)\.jsonl$/);
-        if (m) index.set(m[1], path.join(sub, f));
-      }
+      for (const f of agentTranscripts(path.join(PROJECTS_ROOT, proj, session, 'subagents'))) index.set(path.basename(f, '.jsonl').slice('agent-'.length), f);
     }
   }
   return index;
@@ -105,7 +102,7 @@ const findAgentFile = (index, id) => {
 
 const sessionLabel = (file) => {
   const base = path.basename(file, '.jsonl');
-  return base.startsWith('agent-') ? `${path.basename(path.dirname(path.dirname(file)))}/${base}` : base;
+  return base.startsWith('agent-') ? `${path.basename(agentSessionDir(file))}/${base}` : base;
 };
 
 const SCRIPT_PATH = /[^\s"'`;&|<>()=]+\.(?:js|mjs|py|sh)\b/g;
@@ -124,12 +121,13 @@ function longCallsSection(calls) {
   const lines = [];
   top.forEach((c, i) => {
     lines.push(`${i + 1}. ${Math.round(c.sec)}초, 사용자 기다림 ${Math.round(c.wait)}초, ${iso(c.at)}, 세션 ${c.session}`, '```', c.cmd, '```');
-    for (const st of scriptStates(c.cmd)) lines.push(`   스크립트 ${st}`);
+    if (c.name === 'Bash') for (const st of scriptStates(c.cmd)) lines.push(`   스크립트 ${st}`);
   });
   return lines;
 }
 
-const tableLine = (a) => `전체 ${min1(a.total)}분, 모델 ${min1(a.model)}분, 도구 ${min1(a.tool)}분, 사용자 기다림 ${min1(a.userWait)}분`;
+// 실제로 돈 모델을 함께 찍는다. 왜: 안전 장치로 모델이 내려간 회차가 정의 이름만으로는 같은 조건으로 보여, 느린 까닭을 대화 기록을 풀어서야 알았다.
+const tableLine = (a) => `전체 ${min1(a.total)}분, 모델 ${min1(a.model)}분, 도구 ${min1(a.tool)}분, 사용자 기다림 ${min1(a.userWait)}분, 실제 모델 ${a.models.join(', ') || '모름'}${a.compacts ? `, 대화 압축 ${a.compacts}번` : ''}`;
 
 function buildMaterial(picked, ctx) {
   const { parsed, speedLog } = ctx;
@@ -170,7 +168,7 @@ function buildMaterial(picked, ctx) {
   doc.push('', '## 2. 회차별 시간표');
   let timed;
   if (picked.kind === 'procedure') {
-    timed = picked.runs.map((r) => ({ id: `${r.session.slice(0, 8)} ${iso(r.start)}`, sec: r.totalSec }));
+    timed = picked.runs.map((r) => ({ id: `${r.session.slice(0, 8)} ${iso(r.start)}`, sec: r.totalSec, proj: picked.target }));
     for (const r of picked.runs) {
       doc.push(`- ${r.session.slice(0, 8)} ${iso(r.start)}: 전체 ${min1(r.totalSec)}분, 메인 직접 ${min1(r.mainSec)}분, 서브에이전트 기다림 ${min1(r.subagentSec)}분, 사용자 기다림 ${min1(r.userWaitSec)}분`);
       doc.push(`  단계별: ${[...r.steps].sort((a, b) => a.start - b.start).map((s) => `${s.step}단계 ${min1(s.sec)}분`).join(', ')}`);
@@ -178,8 +176,8 @@ function buildMaterial(picked, ctx) {
       if (file) {
         const dir = path.join(path.dirname(file), r.session, 'subagents');
         for (const id of r.agents) {
-          const f = path.join(dir, `agent-${id}.jsonl`);
-          if (fs.existsSync(f)) {
+          const f = findAgentTranscript(dir, id);
+          if (f) {
             transcriptFiles.push(f);
             addCalls(f);
           } else {
@@ -191,7 +189,10 @@ function buildMaterial(picked, ctx) {
       }
     }
   } else {
-    timed = picked.agents.map((a) => ({ id: a.id, sec: a.sec }));
+    timed = picked.agents.map((a) => {
+      const f = findAgentFile(ctx.agentFiles, a.id);
+      return { id: a.id, sec: a.sec, proj: f ? path.dirname(agentSessionDir(f)) : null };
+    });
     for (const a of picked.agents) {
       const file = findAgentFile(ctx.agentFiles, a.id);
       const an = file ? analyze(file) : null;
@@ -206,9 +207,9 @@ function buildMaterial(picked, ctx) {
     }
   }
 
-  const fast = timed.reduce((a, b) => (b.sec < a.sec ? b : a));
-  const slow = timed.reduce((a, b) => (b.sec > a.sec ? b : a));
+  const { fast, slow, sameProject } = pickPair(timed);
   doc.push('', '## 3. 가장 빠른 회차와 가장 느린 회차', `- 빠름: ${fast.id}, ${min1(fast.sec)}분`, `- 느림: ${slow.id}, ${min1(slow.sec)}분`);
+  if (!sameProject) doc.push('- 느린 회차와 같은 프로젝트의 다른 회차가 없어 전체에서 빠른 회차를 골랐다. 일의 크기가 달라 짝 비교가 맞지 않을 수 있다.');
 
   doc.push('', `## 4. 긴 도구 호출 상위 ${LONG_CALL_TOP}개`, ...longCallsSection(calls));
 

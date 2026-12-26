@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 
 // 훅이 상태 파일을 os.tmpdir()에 쓴다. 시험용 임시 폴더로 돌려 시스템 임시 폴더에 쌓이지 않게 한다
@@ -18,7 +19,7 @@ process.env.CLAUDE_CONFIG_DIR = CFG;
 after(() => fs.rmSync(CFG, { recursive: true, force: true }));
 
 const require = createRequire(import.meta.url);
-const { workScanCount, check, bgLeft, leftoverWork, oneShotIn, delivered, decisionItems, decisionCount, taskNotes, openBoxes, stopNotes, progressDirs, shellWorkFiles } = require('../../hooks/stall-check.js');
+const { userShare, workScanCount, check, bgLeft, leftoverWork, oneShotIn, delivered, decisionItems, decisionCount, taskNotes, openBoxes, stopNotes, progressDirs, shellWorkFiles } = require('../../hooks/stall-check.js');
 
 // 막음 기록이 실제 설정 폴더의 hook-blocks.tsv에 시험 줄을 남기지 않게 기록 폴더를 임시 폴더로 돌린다.
 const RECORDS = fs.mkdtempSync(path.join(os.tmpdir(), 'stall-records-'));
@@ -50,6 +51,8 @@ describe('stall-check 실무자 기다림과 예약', () => {
     const sub = check(stop({ background_tasks: [task('a1', 'subagent')] }), NOW);
     assert.match(sub.reason, /cron "30 0 7 11 \*", recurring false/);
     assert.match(sub.reason, /<check-in> 뒤 작업 확인/);
+    // 메인 막음 끝에는 덧붙임만 읽고 답하게 하라는 줄이 붙는다(덧붙인 정할 것 줄만 받아 되물음).
+    assert.match(sub.reason, /덧붙임만 읽고 답할 수 있게 무엇을 왜 정하는지/);
   });
   it('깨우는 예약이 있거나, 뒤 명령과 Monitor만 돌거나, 끝난 실무자는 막지 않는다', () => {
     assert.equal(check(stop({ background_tasks: [task('t1', 'teammate')], session_crons: [checkin('c1')] })), null);
@@ -184,15 +187,15 @@ describe('stall-check 실무자 기다림과 예약', () => {
     const sub = path.join(root, 'sess', 'subagents');
     fs.mkdirSync(sub, { recursive: true });
     const file = path.join(sub, 'agent-a1.jsonl');
-    fs.writeFileSync(path.join(sub, 'agent-a1.meta.json'), JSON.stringify({ description: '구현: 방' }));
+    fs.writeFileSync(path.join(sub, 'agent-a1.meta.json'), JSON.stringify({ description: '구현: 목록' }));
     fs.writeFileSync(file, JSON.stringify({ type: 'assistant', message: { stop_reason: 'tool_use', content: [] } }) + '\n');
     const at = (min) => { const t = new Date(Date.now() - min * 60000); fs.utimesSync(file, t, t); };
     const sid = `stall-test-${process.pid}-stuck`;
-    const input = () => stop({ session_id: sid, transcript_path: path.join(root, 'sess.jsonl'), background_tasks: [task('a1', 'subagent', { description: '구현: 방' })], session_crons: [checkin('c1')] });
+    const input = () => stop({ session_id: sid, transcript_path: path.join(root, 'sess.jsonl'), background_tasks: [task('a1', 'subagent', { description: '구현: 목록' })], session_crons: [checkin('c1')] });
     at(5);
     assert.equal(check(input()), null);
     at(45);
-    assert.match(check(input()).reason, /^멈춘 듯: 구현: 방\(id a1, 45분째/);
+    assert.match(check(input()).reason, /^멈춘 듯: 구현: 목록\(id a1, 45분째/);
     assert.equal(check(input()), null);
     at(30);
     assert.match(check(input()).reason, /^멈춘 듯/);
@@ -215,7 +218,7 @@ describe('stall-check 실무자 기다림과 예약', () => {
 describe('stall-check 이어 하기', () => {
   it('AI 할 일이 남았고 사용자 몫이 없으면 참이다(머리 꼴 여럿)', () => {
     assert.equal(leftoverWork('보고\n\n## 다음\n- **AI:** 5단계 2번(설치 바닥)을 시작합니다.\n- **대표님:** 지금 하실 일은 없습니다.'), true);
-    // 목록 꼴로 쓴 기다림 줄도 기다릴 까닭으로 본다(11-08).
+    // 목록 꼴로 쓴 기다림 줄도 기다릴 까닭으로 본다.
     assert.equal(leftoverWork('보고\n\n**다음**\n- AI: 세 번째 회고에서 재고 보고합니다.\n- 대표님: 지금 하실 일은 없습니다.\n- 기다림: 대표님 지시'), false);
     assert.equal(leftoverWork('보고\n\n**다음**\n- AI: 세 번째 회고에서 재고 보고합니다.\n- 대표님: 지금 하실 일은 없습니다.\n- **기다림:** 회고 세 번'), false);
     assert.equal(leftoverWork('보고\n\n**⑧ 다음**\n- AI: 2단계를 마무리해 커밋합니다.\n- 대표님: 따로 하실 것은 없습니다. 범위를 줄이고 싶으시면 말씀해 주세요.'), true);
@@ -223,27 +226,51 @@ describe('stall-check 이어 하기', () => {
     assert.equal(leftoverWork('보고\n\n**⑧ 다음(이번 묶음 뒤)**\n1. AI: 커밋하고 4회차를 돌립니다.\n2. 대표님: 없습니다.'), true);
     assert.equal(leftoverWork('보고\n\n**⑧ 다음**\n- AI 몫: 3단계를 시작합니다.\n- 대표님 몫: 없습니다.'), true);
   });
-  it('사용자 몫이 push나 배포 지시뿐이면 참이고, 다른 몫이 섞이면 거짓이다(2026-11-07 진행합니다 하고 멈춤)', () => {
-    assert.equal(leftoverWork('보고\n\n⑧ 다음\n- AI: 혼자 쓰기를 공통 판단으로 옮기고 여럿 쓰기 순서로 진행합니다.\n- 대표: push 지시(main에 알림 커밋 셋이 쌓여 있습니다).'), true);
+  it('사용자 몫이 push나 배포 지시뿐이면 참이고, 다른 몫이 섞이면 거짓이다', () => {
+    assert.equal(leftoverWork('보고\n\n⑧ 다음\n- AI: 목록 화면을 공통 부품으로 옮기고 설정 화면 순서로 진행합니다.\n- 대표: push 지시(main에 알림 커밋 셋이 쌓여 있습니다).'), true);
     assert.equal(leftoverWork('보고\n\n⑧ 다음\n- AI: 결과 화면을 이어 고칩니다.\n- 대표: 배포할지 정해 주세요.'), true);
     assert.equal(leftoverWork('보고\n\n⑧ 다음\n- AI: 결과 화면을 이어 고칩니다.\n- 대표: push 지시. 카드 폭을 골라 주세요.'), false);
     assert.equal(leftoverWork('보고\n\n⑧ 다음\n- AI: 11-08에 운영 오류 기록을 견줍니다.\n- 대표: push 지시.\n- 기다림: push 지시'), false);
-    assert.equal(leftoverWork('보고\n\n⑧ 다음\n- AI: 배포 뒤 첫 주간 분석에서 녹화 보는 법을 더하겠습니다.\n- 대표: 배포 승인에 답해 주시면 됩니다.'), false);
+    assert.equal(leftoverWork('보고\n\n⑧ 다음\n- AI: 배포 뒤 첫 주간 점검에서 기록 보는 법을 더하겠습니다.\n- 대표: 배포 승인에 답해 주시면 됩니다.'), false);
   });
-  it('사용자 몫이 아래 목록에 있거나, 조건이 걸렸거나, 끝냈다고 했거나, 기다림 줄, 정할 것, 한도가 있으면 거짓이다(리뷰 11~14번)', () => {
+  it('사용자 몫이 아래 목록에 있거나, 조건이 걸렸거나, 끝냈다고 했거나, 기다림 줄, 정할 것, 한도가 있으면 거짓이다', () => {
     assert.equal(leftoverWork('보고\n\n**⑧ 다음**\n- AI: 안을 만듭니다.\n- 대표님이 하실 일\n  - a와 b 가운데 하나를 골라 주세요.'), false);
     assert.equal(leftoverWork('보고\n\n**⑧ 다음**\n- AI: 안을 만듭니다.\n- 대표님 몫: 1번에 a나 b로 답해 주세요.'), false);
     for (const ai of ['고르시면 그 안으로 고칩니다.', '결과를 받는 대로 합칩니다.', '끝나는 대로 확인합니다.', '답을 받으면 커밋합니다.', '이번 묶음은 모두 끝냈습니다.', '더 할 일은 없고 대기합니다.']) {
       assert.equal(leftoverWork(`보고\n\n**⑧ 다음**\n- AI: ${ai}\n- 대표님: 없습니다.`), false, ai);
     }
     assert.equal(leftoverWork('보고\n\n**⑧ 다음**\n- AI: 커밋합니다.\n- 대표님: 없습니다.\n\n기다림: 시험 결과'), false);
+    // 「남은 일 없음」, 「남은 일 0건」으로 끝난 AI 줄은 할 일이 아니고, 그 뒤에 할 일이 이어지는 문장은 할 일이다.
+    for (const ai of ['남은 일 없음.', '남은 일 0건.', '남은 일 0건입니다.', '남은 일은 0건입니다', '남은 일은 없습니다.', '남은 것 없음']) {
+      assert.equal(leftoverWork(`보고\n\n## 다음\n- AI: ${ai}\n- 대표: 없음.`), false, ai);
+      assert.equal(leftoverWork(`보고\n\n**정할 것**\n1. 제목을 바꿀지. (추천: 바꾸기)\n\n**다음**\n- 대표: 1번에 답해 주세요.\n- AI(답 뒤): 제목을 고칩니다.\n- AI(답과 별개): ${ai}`), false, `정할 것: ${ai}`);
+    }
+    assert.equal(leftoverWork('보고\n\n**정할 것**\n1. 제목을 바꿀지. (추천: 바꾸기)\n\n**다음**\n- 대표: 1번에 답해 주세요.\n- AI(답과 별개): 남은 일 0건입니다만 시험을 돌립니다.'), true);
+    assert.equal(leftoverWork('보고\n\n## 다음\n- AI: 남은 일 0건이지만 시험을 한 번 더 돌립니다.\n- 대표: 없음.'), true);
+    assert.equal(leftoverWork('보고\n\n## 다음\n- AI: 남은 일 2건을 이어 합니다.\n- 대표: 없음.'), true);
+    // 기다림 줄이 있어도 깨울 예약이 없으면 지금 할 수 있는 AI 할 일은 남은 일이다. 날짜로 시작한 할 일과 사용자에게 답을 청한 답은 아니다.
+    assert.equal(leftoverWork('보고\n\n**⑧ 다음**\n- AI: 재는 도구부터 만듭니다.\n- 대표님: 없습니다.\n- 기다림: 11-20(시험 판정)', false), true);
+    assert.equal(leftoverWork('보고\n\n**⑧ 다음**\n- AI: 11-20에 시험 둘을 판정합니다.\n- 대표님: 없습니다.\n- 기다림: 11-20(시험 판정)', false), false);
+    assert.equal(leftoverWork('보고\n\n**⑧ 다음**\n- AI: 안을 만듭니다.\n- 대표님: 1번에 a나 b로 답해 주세요.\n- 기다림: 대표님 답', false), false);
+    // 기다림 줄과 같은 날짜나 낱말을 말하는 할 일은 기다림에 딸린 일이라 남은 일이 아니다.
+    assert.equal(leftoverWork('보고\n\n**⑧ 다음**\n- AI: 11-15 정기 회차 때 시험 시간 어림을 다시 맞춥니다.\n- 대표: 없음\n기다림: 11-15에 한 주치 수치가 다 찰 때까지', false), false);
+    assert.equal(leftoverWork('보고\n\n**다음**\n- AI: `other-session-42`가 커밋하면 제 고침을 머지합니다.\n- 대표님: 하실 일은 없습니다.\n- 기다림: `other-session-42` 세션의 키트 커밋', false), false);
+    assert.equal(leftoverWork('보고\n\n**다음**\n- AI: 진행 기록의 낡은 칸을 정리하고, 늘 읽히는 글자를 재 둡니다. 11-13에 실험을 판정합니다.\n- 대표님: 없습니다.\n기다림: 11-13 실험 판정일', false), true);
     assert.equal(leftoverWork('**② 정할 것**\n1. 공개 범위\n\n**⑧ 다음**\n- AI: 커밋합니다.\n- 대표님: 없습니다.'), false);
     assert.equal(leftoverWork('다음 묶음으로 넘어가겠습니다.'), false);
     assert.equal(leftoverWork("보고\n\n**⑧ 다음**\n- 저장소: 정리합니다.\n- 대표님: 없습니다."), false);
     assert.equal(leftoverWork('보고\n\n**⑧ 다음**\n- AI: 안을 만듭니다.\n- 대표님: 지금은 없습니다. 다만 1번은 골라 주세요.'), false);
     assert.equal(leftoverWork('보고\n\n**⑧ 다음**\n- AI: 안을 만듭니다.\n- 대표님:\n  - 지금은 없습니다.\n  - 1번을 골라 주세요.'), false);
   });
-  it('끝냈다는 말이 있어도 이어서 할 일이 있거나, 제 일의 순서만 걸렸거나, ②⑦이 머리 줄이 아니면 참이다(리뷰 2회차 4, 5번)', () => {
+  it('AI 할 일을 사용자 한마디(지시, 진행)에 걸면 기다림 줄이 있어도 참이고, 되돌리기 어려운 일이나 따로 답을 청한 답은 거짓이다', () => {
+    assert.equal(leftoverWork('보고\n\n## 다음\n- AI: 지시해 주시면 다섯 건을 판정하고 닫겠습니다.\n- 대표: 다른 일을 시키셔도 됩니다.\n- 기다림: 대표님 지시.', false), true);
+    assert.equal(leftoverWork('보고\n\n## 다음\n- AI: 「진행」이라고 해 주시면 정리를 시작합니다.\n- 대표님: 없습니다.'), true);
+    assert.equal(leftoverWork('보고\n\n## 다음\n- AI: 재부팅하신 뒤 말씀해 주시면 디스크를 다시 잽니다.\n- 대표: 재부팅해 주세요.\n- 기다림: 대표님의 재부팅', false), false);
+    assert.equal(leftoverWork('보고\n\n## 다음\n- AI: 두 신청이 끝났다고 말씀해 주시면 결과를 확인합니다.\n- 기다림: 두 곳 신청', false), false);
+    assert.equal(leftoverWork('보고\n\n## 다음\n- AI: 지시해 주시면 push하겠습니다.\n- 대표: push 지시.'), false);
+    assert.equal(leftoverWork('보고\n\n## 다음\n- AI: 말씀해 주시면 그 안으로 고칩니다.\n- 대표님: 1번에 a나 b로 답해 주세요.'), false);
+  });
+  it('끝냈다는 말이 있어도 이어서 할 일이 있거나, 제 일의 순서만 걸렸거나, ②⑦이 머리 줄이 아니면 참이다', () => {
     for (const ai of ['1단계를 끝냈고 2단계를 시작합니다.', '검토를 마쳤으니 고침을 시작합니다.', '막힌 곳은 없고 다음 묶음을 시작합니다.', '커밋이 되면 바로 5단계 설계를 짭니다.']) {
       assert.equal(leftoverWork(`보고\n\n**⑧ 다음**\n- AI: ${ai}\n- 대표님: 없습니다.`), true, ai);
     }
@@ -335,7 +362,7 @@ describe('stall-check 결정 알림과 결정 대기 중 이어 하기', () => {
     assert.deepEqual(decisionItems('보고\n② 단계는 끝났습니다.\n\n**⑧ 다음**\n- AI: 커밋합니다.'), []);
     assert.equal(decisionCount(DECIDE), 1);
   });
-  it('실제 보고 꼴(번호 없는 머리 줄, ## 머리 줄, 결정할 것, 머리 줄에 붙여 쓴 내용)을 잡고, 문장과 없음 변형과 다른 칸은 세지 않는다(리뷰 1, 3, 8번)', () => {
+  it('실제 보고 꼴(번호 없는 머리 줄, ## 머리 줄, 결정할 것, 머리 줄에 붙여 쓴 내용)을 잡고, 문장과 없음 변형과 다른 칸은 세지 않는다', () => {
     assert.deepEqual(decisionItems('보고\n\n**정할 것**\n1. 공개 범위\n\n**알아 둘 것**\n- 시험 하나 느림\n\n**다음**\n- AI: 고칩니다.'), ['공개 범위']);
     assert.deepEqual(decisionItems('## 결정할 것\n- 공개 범위\n\n## 다음\n- AI: x'), ['공개 범위']);
     assert.deepEqual(decisionItems('**② 정할 것**: 공개 범위를 골라 주세요.\n\n**⑧ 다음**\n- AI: x'), ['공개 범위를 골라 주세요.']);
@@ -377,14 +404,27 @@ describe('stall-check 결정 알림과 결정 대기 중 이어 하기', () => {
     assert.match(run('pers', null, 'personal').reason, /결정 알림/);
     assert.equal(run('comp', null, 'company'), null);
   });
-  it('열린 결정을 괄호 덧말이나 꼬리만 바꿔 다시 적으면 새 결정으로 보지 않고, 다른 결정은 새로 본다(바퀴 13 막음 1)', () => {
+  it('열린 결정을 괄호 덧말이나 꼬리만 바꿔 다시 적으면 새 결정으로 보지 않고, 다른 결정은 새로 본다', () => {
     const sid = `stall-test-${process.pid}-rekey`;
     const f = transcript('rekey', [userSay('정해야 할 것 있어?')]);
     const one = (x) => `보고\n\n**② 정할 것**\n1. ${x}\n\n**⑧ 다음**\n- AI(답 뒤): 고칩니다.\n- 대표: 골라 주세요.\n- 기다림: 대표 선택`;
-    assert.match(check({ ...stop(), session_id: sid, transcript_path: f, last_assistant_message: one('투표 화면 새 시안대로 구현할지(시안 판정 통과)') }).reason, /결정 알림/);
-    assert.equal(check({ ...stop(), session_id: sid, transcript_path: f, last_assistant_message: one('투표 화면 새 시안대로 구현할지(대표 확인 뒤, 기다림)') }), null);
-    assert.equal(check({ ...stop(), session_id: sid, transcript_path: f, last_assistant_message: one('**투표 화면 새 시안대로 구현할지**') }), null);
+    assert.match(check({ ...stop(), session_id: sid, transcript_path: f, last_assistant_message: one('설정 화면 새 시안대로 구현할지(시안 판정 통과)') }).reason, /결정 알림/);
+    assert.equal(check({ ...stop(), session_id: sid, transcript_path: f, last_assistant_message: one('설정 화면 새 시안대로 구현할지(대표 확인 뒤, 기다림)') }), null);
+    assert.equal(check({ ...stop(), session_id: sid, transcript_path: f, last_assistant_message: one('**설정 화면 새 시안대로 구현할지**') }), null);
     assert.match(check({ ...stop(), session_id: sid, transcript_path: f, last_assistant_message: one('목록 다음 페이지 정책') }).reason, /결정 알림/);
+  });
+  it('코드 모드 세션(메인이 REPL을 부름)이면 알림이 휴대폰에 닿지 않아 막지 않고, 실무자의 REPL은 세지 않는다', () => {
+    const repl = (side) => ({ type: 'assistant', isSidechain: side, message: { role: 'assistant', content: [{ type: 'tool_use', name: 'REPL', input: { code: '1' } }] } });
+    assert.equal(check({ ...stop(), session_id: `stall-test-${process.pid}-code`, transcript_path: transcript('code', [userSay('진행해'), repl(false), userSay('정해야 할 것 있어?')]), last_assistant_message: DECIDE }), null);
+    assert.match(check({ ...stop(), session_id: `stall-test-${process.pid}-side`, transcript_path: transcript('side', [userSay('진행해'), repl(true), userSay('정해야 할 것 있어?')]), last_assistant_message: DECIDE }).reason, /결정 알림/);
+  });
+  it('직전 알림이 30분 안에 user_present로 건너뛰어졌으면 막지 않고, 오래됐거나 다른 사유면 막으며, 막는 글은 알림 여부를 답에 쓰지 말라고 한다', () => {
+    const res = (reason, ago) => ({ type: 'user', timestamp: new Date(Date.now() - ago).toISOString(), toolUseResult: { pushSent: false, disabledReason: reason } });
+    const run = (name, r) => check({ ...stop(), session_id: `stall-test-${process.pid}-${name}`, transcript_path: transcript(name, [userSay('진행해'), r, userSay('정해야 할 것 있어?')]), last_assistant_message: DECIDE });
+    assert.equal(run('present', res('user_present', 60000)), null);
+    const old = run('presold', res('user_present', 31 * 60000));
+    assert.match(old.reason, /결정 알림: .*알림을 보냈는지 건너뛰었는지는 답에 쓰지 않는다/);
+    assert.match(run('presoth', res('no_transport', 60000)).reason, /결정 알림/);
   });
   it('이번 차례에 알림을 보냈으면 막지 않고, 앞 차례에 보낸 것은 이번 차례로 세지 않는다', () => {
     const sent = transcript('push', [userSay('진행해'), pushCall]);
@@ -461,10 +501,10 @@ describe('stall-check 실무자 상태와 예약을 한 번 판정한다', () =>
     assert.equal(check(stop({ session_id: sid, transcript_path: f, session_crons: [wakeOne] }), NOW), null);
     assert.match(check(stop({ session_id: sid, transcript_path: f }), NOW).reason, /^실무자 기다림: .*\(빠진 일\)/);
   });
-  it('마지막 알림이 기다림이어도 실무자 기록에 남은 뒤 작업이 끝났거나 만료됐으면 기다리지 않고 예약을 지우게 한다(11-09 57af3589 헛막음)', () => {
+  it('마지막 알림이 기다림이어도 실무자 기록에 남은 뒤 작업이 끝났거나 만료됐으면 기다리지 않고 예약을 지우게 한다', () => {
     // 실제 꼴: 실무자가 셸 하나와 Monitor 둘을 띄우고 차례를 끝냈다. 셸과 Monitor 하나는 끝 알림이 왔고, 5분짜리 Monitor는 끝 알림 없이 만료됐다.
     // Monitor event 알림(status 없음)은 감시가 이어지는 것이라 끝으로 세지 않는다. 도구 결과에 인용된 끝 알림 글도 세지 않는다.
-    const main = transcript('expired', [waitNote('af6b', '구현과 문서: 정할 것 패널 걷기', '2026-11-09T15:16:21Z')]);
+    const main = transcript('expired', [waitNote('af6b', '구현과 문서: 목록 화면 정리', '2026-11-09T15:16:21Z')]);
     const sub = path.join(main.replace(/\.jsonl$/, ''), 'subagents');
     fs.mkdirSync(sub, { recursive: true });
     const notice = (id, status) => `<task-notification>\n<task-id>${id}</task-id>\n${status ? `<status>${status}</status>\n` : ''}<summary>…</summary>\n</task-notification>`;
@@ -479,13 +519,13 @@ describe('stall-check 실무자 상태와 예약을 한 번 판정한다', () =>
       { type: 'assistant', timestamp: '2026-11-09T15:16:18Z', message: { stop_reason: 'end_turn', content: [{ type: 'text', text: '보고는 앞에 올린 그대로입니다.' }] } },
     ];
     fs.writeFileSync(path.join(sub, 'agent-af6b.jsonl'), rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
-    fs.writeFileSync(path.join(sub, 'agent-af6b.meta.json'), JSON.stringify({ description: '구현과 문서: 정할 것 패널 걷기', finished: true }));
+    fs.writeFileSync(path.join(sub, 'agent-af6b.meta.json'), JSON.stringify({ description: '구현과 문서: 목록 화면 정리', finished: true }));
     const at = (iso) => new Date(iso);
     assert.deepEqual(bgLeft(path.join(sub, 'agent-af6b.jsonl'), at('2026-11-09T15:16:22Z').getTime()), ['bm2']);
     assert.deepEqual(bgLeft(path.join(sub, 'agent-af6b.jsonl'), at('2026-11-09T15:17:34Z').getTime()), []);
     // 만료 전에는 기다리고, 만료 뒤에는 막지 않고 남은 깨우기 예약을 지우게 한다. 같은 세션 기억(waits)도 지워 다음 멈춤에서 되살아나지 않는다.
     const sid = sidOf('expired');
-    assert.match(check(stop({ session_id: sid, transcript_path: main }), at('2026-11-09T15:16:30Z')).reason, /^실무자 기다림: .*\(구현과 문서: 정할 것 패널 걷기\)/);
+    assert.match(check(stop({ session_id: sid, transcript_path: main }), at('2026-11-09T15:16:30Z')).reason, /^실무자 기다림: .*\(구현과 문서: 목록 화면 정리\)/);
     assert.equal(check(stop({ session_id: sid, transcript_path: main }), at('2026-11-09T17:30:17Z')), null);
     assert.match(check(stop({ session_id: sid, transcript_path: main, session_crons: [wakeOne] }), at('2026-11-09T17:31:00Z')).reason, /^예약 정리/);
     fs.writeFileSync(main, '');
@@ -520,13 +560,13 @@ describe('stall-check 실무자 상태와 예약을 한 번 판정한다', () =>
     assert.equal(out, null);
     fs.rmSync(root, { recursive: true, force: true });
   });
-  it('AI가 다른 까닭으로 건 <check-in> 예약은 지우라고 하지 않는다(바퀴 13 막음 2)', () => {
+  it('AI가 다른 까닭으로 건 <check-in> 예약은 지우라고 하지 않는다', () => {
     const mine = { id: 'm1', schedule: '33 20 9 11 *', recurring: false, prompt: '<check-in> 하루 보고가 나왔는지 확인한다' };
     assert.equal(check(stop({ session_crons: [mine] }), NOW), null);
     assert.match(check(stop({ session_crons: [mine, wakeOne] }), NOW).reason, /예약 정리: .*id c1\)/);
   });
   it('이름 없는 한 번짜리 예약이 이미 걸려 있으면 새 예약을 요구하지 않고 그 예약을 지우라고도 하지 않는다', () => {
-    const other = { id: 'o1', schedule: '47 15 8 11 *', recurring: false, prompt: '키트 목적 달성 반복: 결과를 확인하고 이어 간다.' };
+    const other = { id: 'o1', schedule: '47 15 8 11 *', recurring: false, prompt: '점검 반복: 결과를 확인하고 이어 간다.' };
     assert.equal(check(stop({ background_tasks: [task('a1', 'subagent')], session_crons: [other] }), NOW), null);
     assert.equal(check(stop({ session_crons: [other] }), NOW), null);
     assert.match(check(stop({ session_crons: [other, wakeOne] }), NOW).reason, /예약 정리: .*id c1\)/);
@@ -577,6 +617,30 @@ describe('stall-check 열린 칸 대조', () => {
     assert.equal(run({}, { tool: 'Read' }), null);
     assert.equal(run({ last_assistant_message: report('없음').replace('- 대표: 확인', '- 대표: a나 b를 골라 주세요.') }), null);
   });
+  // 왜: 정할 것을 올리고 「AI(답 뒤)」만 적은 답은 열린 칸 대조를 건너뛰어, 결정과 상관없는 남은 일을 두고 멈췄다.
+  it('정할 것을 올린 답이라도 답과 별개 줄이 없으면 열린 칸 대조를 돌리고, 그 칸을 답과 별개, 답 뒤, 기다림 줄에 적었으면 이 대조로는 막지 않는다', () => {
+    const push = { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', name: 'PushNotification', input: { message: '결정 1건' } }] } };
+    const dec = (ai, wait = '대표 선택') => `보고\n\n**② 정할 것**\n1. 공개 범위: 전체와 일부 가운데\n\n**⑧ 다음**\n- 남은 일 2건\n${ai}\n- 대표: a나 b를 골라 주세요.\n- 기다림: ${wait}`;
+    const AFTER = '- AI(답 뒤): 고른 안으로 고칩니다.';
+    const go = (msg, sid = `stall-test-${process.pid}-dec${k++}`) => { fs.writeFileSync(progress, BOXES); return check({ ...stop(), session_id: sid, transcript_path: log(`dec${k}`, [edit(progress), push]), last_assistant_message: msg }); };
+    const out = go(dec(AFTER));
+    assert.match(out.reason, /^열린 칸 대조: 정할 것을 올린 답인데, 진행 기록에 남은 일 2개\(.*「설치본에 반영」.*\)가 「다음」에 없다/);
+    assert.match(out.reason, /`- AI\(답 뒤\): …`에, 셋 다 아니면 `- AI\(답과 별개\): …`에 적고 지금 이어 한다/);
+    // 같은 열린 칸 묶음으로는 세션에 한 번만 묻는다
+    const sid = `stall-test-${process.pid}-deconce`;
+    assert.match(go(dec(AFTER), sid).reason, /^열린 칸 대조/);
+    assert.equal(go(dec(AFTER), sid), null);
+    // 칸을 답 뒤 줄이나 기다림 줄에 적었으면 막지 않는다
+    assert.equal(go(dec(`${AFTER}\n- AI(답 뒤): 설치본에 반영하고 시험 돌리기를 합니다.`)), null);
+    assert.equal(go(dec(AFTER, '대표 선택, 설치본 반영과 시험 돌리기는 고른 안을 받아서')), null);
+    // 답과 별개 줄에 적었으면 이어 하기가 막고 열린 칸 대조는 싣지 않는다
+    const free = go(dec(`- AI(답과 별개): 설치본에 반영하고 시험 돌리기를 합니다.\n${AFTER}`));
+    assert.match(free.reason, /^이어 하기/);
+    assert.doesNotMatch(free.reason, /열린 칸 대조/);
+    // 표지 없이 AI 줄을 적었으면 결정 대기 표시와 열린 칸 대조를 한 번에 싣는다(한 Stop에 두 번 막지 않는다)
+    const both = go(dec('- AI: 고른 안으로 고칩니다.'));
+    assert.match(both.reason, /^결정 대기 표시: .* 열린 칸 대조: 정할 것을 올린 답인데/);
+  });
   it('Edit, Write가 아니라 셸 명령(python 쓰기, sed -i, 리다이렉트)으로 고친 진행 기록도 이번 세션이 고친 것으로 본다', () => {
     const file = progress;
     const cmd = (c, cwd = path.join(root, 'proj')) => ({ type: 'assistant', cwd, message: { role: 'assistant', content: [{ type: 'tool_use', name: 'Bash', input: { command: c } }] } });
@@ -585,7 +649,7 @@ describe('stall-check 열린 칸 대조', () => {
     assert.match(via(`cd ${work} && python3 - <<'EOF'\np='job-progress.md'\nopen(p,'w').write('x')\nEOF`).reason, /^열린 칸 대조/);
     assert.match(via(`sed -i '' 's/a/b/' docs/plan/work/job-progress.md`).reason, /^열린 칸 대조/);
     assert.match(via(`echo x >> docs/plan/work/job-progress.md`).reason, /^열린 칸 대조/);
-    assert.equal(via(`grep -n 사과 ${file} 2>/dev/null`), null);
+    assert.equal(via(`grep -n 목록 ${file} 2>/dev/null`), null);
     assert.equal(via(`python3 -c "print(open('${file}').read())"`), null);
   });
   it('끝 2MB 앞에서 고친 진행 기록도 놓치지 않고, 한 Stop에 대화 기록은 한 번만 훑으며, 이미 훑은 곳은 다시 읽지 않는다', () => {
@@ -665,10 +729,29 @@ describe('stall-check 열린 칸 대조', () => {
   });
 });
 
-// 사용자가 「더 없어?」라고 되물은 실제 정정 7건의 바로 앞 답을 꼴만 줄여 둔 표본이다(이름과 문장은 일반화했다).
+describe('stall-check 설정의 호칭', () => {
+  it('짧은 호칭은 홀로 섰거나 「님」, 조사가 붙은 꼴만 사용자 몫으로 보고, 그 글자로 시작하는 다른 낱말은 AI 몫으로 둔다', () => {
+    const boxes = ['형식 오류 고치기', 'Edit 화면 고치기', '나머지 시험 돌리기', '나가는 단추 고치기', '형님 확인: 화면', '형이 고를 색', '형님께서는 색을 고른다', 'Ed 확인', 'Ed에게는 그림을 보인다', '나의 답 기다리는 이름'];
+    const leftOf = (name) => {
+      const d = fs.mkdtempSync(path.join(os.tmpdir(), 'stall-name-'));
+      fs.writeFileSync(path.join(d, 'USER_SETTINGS.md'), `# 사용자 설정\n\n## 값\n- 호칭: ${name}\n`);
+      fs.writeFileSync(path.join(d, 'w.md'), boxes.map((b) => `- [ ] ${b}\n`).join(''));
+      const code = `const { openBoxes } = require(${JSON.stringify(require.resolve('../../hooks/stall-check.js'))}); process.stdout.write(JSON.stringify(openBoxes([${JSON.stringify(path.join(d, 'w.md'))}]).map((x) => x.line)))`;
+      const r = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: d } });
+      fs.rmSync(d, { recursive: true, force: true });
+      return JSON.parse(r.stdout);
+    };
+    const without = (...drop) => boxes.filter((b) => !drop.includes(b));
+    assert.deepEqual(leftOf('형님'), without('형님 확인: 화면', '형이 고를 색', '형님께서는 색을 고른다'));
+    assert.deepEqual(leftOf('Ed'), without('Ed 확인', 'Ed에게는 그림을 보인다'));
+    assert.deepEqual(leftOf('나'), without('나의 답 기다리는 이름'));
+  });
+});
+
+// 남은 일을 빠뜨려 사용자가 「더 없어?」라고 되묻게 되는 답 일곱 꼴이다.
 // 3건은 진행 기록에 남은 일이 있었고(막아야 함), 4건은 남은 일이 진행 기록 밖(답 본문, 앞선 대화, 답 안의 「확인 못 한 것」)에만 있어 못 막는다.
 // 못 막는 4건이 그대로 통과함을 시험으로 두어, 잡는 수가 늘거나 줄면 이 시험이 알린다.
-describe('stall-check 열린 칸 대조: 「더 없어?」 정정 7건 되돌려 보기', () => {
+describe('stall-check 열린 칸 대조: 「더 없어?」를 부르는 답 일곱 꼴', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'stall-seven-'));
   const work = path.join(root, 'docs', 'plan', 'work');
   fs.mkdirSync(work, { recursive: true });
@@ -694,16 +777,16 @@ describe('stall-check 열린 칸 대조: 「더 없어?」 정정 7건 되돌려
 
   // 앞의 세 건이 막히는 것: 키트 진행 기록에 남은 일이 둘 있는데 답의 「다음」 칸에는 없다.
   const CAUGHT = [
-    ['정정 4번 꼴: 「다음」 AI 줄이 없음이고 「기다림: 대표님의 다음 지시」로 끝난 답', '이번 묶음에서 남은 AI 할 일은 없습니다.\n\n**다음**\n- AI: 없음\n- 대표님: 없음\n\n기다림: 대표님의 다음 지시'],
-    ['정정 5번 꼴: AI 줄에 날짜가 정해진 다른 일만 적고 「기다림: 11-10」으로 끝난 긴 보고', `소개 문서를 한 판으로 고쳤습니다. ${'공개판은 내보낼 때 자동으로 뽑힙니다. '.repeat(8)}\n\n**이번에 한 것**\n- 공개용 사본을 지웠습니다.\n\n**다음**\n- AI: 11-10에 점검 목록 줄이기의 효과를 앞 사흘과 견줍니다.\n- 대표님: 없음\n\n기다림: 11-10`],
-    ['정정 6번 꼴: 「다음」 칸이 없고 「쉬는 중」이라 쓴 뒤 「기다림」과 고를 거리만 적은 짧은 답', '다른 세션은 할 일 없이 쉬는 중입니다. 제가 그쪽에 기다리는 것이 없어 할 일이 생기지 않습니다.\n\n기다림: 대표님이 다음 일을 고르시는 것\n- a) 오류 고치기\n- b) 움직임 빠르게\n- c) 발표모드'],
+    ['4번 꼴: 「다음」 AI 줄이 없음이고 「기다림: 대표님의 다음 지시」로 끝난 답', '이번 묶음에서 남은 AI 할 일은 없습니다.\n\n**다음**\n- AI: 없음\n- 대표님: 없음\n\n기다림: 대표님의 다음 지시'],
+    ['5번 꼴: AI 줄에 날짜가 정해진 다른 일만 적고 「기다림: 11-10」으로 끝난 긴 보고', `소개 문서를 고쳤습니다. ${'목록은 저장할 때 자동으로 정리됩니다. '.repeat(8)}\n\n**이번에 한 것**\n- 쓰지 않는 사본을 지웠습니다.\n\n**다음**\n- AI: 11-10에 점검 목록 줄이기의 효과를 앞 사흘과 견줍니다.\n- 대표님: 없음\n\n기다림: 11-10`],
+    ['6번 꼴: 「다음」 칸이 없고 「쉬는 중」이라 쓴 뒤 「기다림」과 고를 거리만 적은 짧은 답', '다른 세션은 할 일 없이 쉬는 중입니다. 제가 그쪽에 기다리는 것이 없어 할 일이 생기지 않습니다.\n\n기다림: 대표님이 다음 일을 고르시는 것\n- a) 오류 고치기\n- b) 움직임 빠르게\n- c) 어두운 화면'],
   ];
   // 뒤의 네 건이 못 막히는 것: 남은 일이 진행 기록에 없다.
   const MISSED = [
-    ['정정 1번 꼴: 본문에 「다음에 묶어 고칩니다」라 쓴 작은 점들이 「다음」 칸에는 없다', '비용은 어림의 1.8배였습니다.\n- 이름 찾기 고침을 머지했습니다.\n  - 남은 작은 점 셋은 다음에 묶어 고칩니다.\n    - 대소문자만 다른 이름은 한쪽만 셉니다.\n\n다음은 제가 이어 합니다.\n- 14시 계산이 끝나면 넓은 평가를 냅니다.\n\n지금 대표님이 하실 일은 없습니다.', { progress: '# 기록\n- [x] 끝\n' }],
-    ['정정 2번 꼴: AI 줄에 세 건을 적었으나 앞선 대화에서 미룬 다른 건이 빠짐', '모자란 점 4건을 처리했습니다.\n\n**다음**\n- AI:\n  1. 재현 나머지가 끝나면 비용을 정리합니다.\n  2. 07시대에 경고가 다시 울리지 않는지 봅니다.\n- 대표님: 하실 일은 없습니다.\n- 기다림: 재현 배치', { progress: '# 기록\n- [x] 끝\n' }],
-    ['정정 3번 꼴: 점검 뒤 고친 것만 쓴 조각 답', '점검 뒤 고친 것:\n- 문서 증감: 두 커밋을 합쳐 문서 2곳에서 3줄이 늘었습니다.\n- 파일 위치: 고친 문서는 저장소 안에 있습니다.', { progress: '# 기록\n- [x] 끝\n' }],
-    ['정정 7번 꼴: 진행 기록을 고치지 않은 일의 보고가 「확인 못 한 것」을 적고 AI 줄은 「이어서 할 일은 없습니다」', '첫 판은 완성됐고 시험도 끝냈습니다.\n\n**아직 확인 못 한 것**\n- 문서로만 확인했고 직접 돌려 보지 않은 것이 둘 있습니다.\n\n다음\n- AI: 이어서 할 일은 없습니다.\n- 대표: 할 일 없습니다.', { touch: false }],
+    ['1번 꼴: 본문에 「다음에 묶어 고칩니다」라 쓴 작은 점들이 「다음」 칸에는 없다', '비용은 어림의 1.8배였습니다.\n- 목록 고침을 머지했습니다.\n  - 남은 작은 점 셋은 다음에 묶어 고칩니다.\n    - 대소문자만 다른 이름은 한쪽만 셉니다.\n\n다음은 제가 이어 합니다.\n- 시험이 끝나면 결과를 정리합니다.\n\n지금 대표님이 하실 일은 없습니다.', { progress: '# 기록\n- [x] 끝\n' }],
+    ['2번 꼴: AI 줄에 세 건을 적었으나 앞선 대화에서 미룬 다른 건이 빠짐', '모자란 점 4건을 처리했습니다.\n\n**다음**\n- AI:\n  1. 나머지 시험이 끝나면 비용을 정리합니다.\n  2. 아침에 경고가 다시 울리지 않는지 봅니다.\n- 대표님: 하실 일은 없습니다.\n- 기다림: 나머지 시험', { progress: '# 기록\n- [x] 끝\n' }],
+    ['3번 꼴: 점검 뒤 고친 것만 쓴 조각 답', '점검 뒤 고친 것:\n- 문서 증감: 두 커밋을 합쳐 문서 2곳에서 3줄이 늘었습니다.\n- 파일 위치: 고친 문서는 저장소 안에 있습니다.', { progress: '# 기록\n- [x] 끝\n' }],
+    ['7번 꼴: 진행 기록을 고치지 않은 일의 보고가 「확인 못 한 것」을 적고 AI 줄은 「이어서 할 일은 없습니다」', '첫 판은 완성됐고 시험도 끝냈습니다.\n\n**아직 확인 못 한 것**\n- 문서로만 확인했고 직접 돌려 보지 않은 것이 둘 있습니다.\n\n다음\n- AI: 이어서 할 일은 없습니다.\n- 대표: 할 일 없습니다.', { touch: false }],
   ];
 
   it('진행 기록에 남은 일이 있던 3건은 막고, 답의 「다음」 칸에 적었으면 같은 꼴도 막지 않는다', () => {
@@ -720,15 +803,15 @@ describe('stall-check 열린 칸 대조: 「더 없어?」 정정 7건 되돌려
   it('칸 주인은 줄 머리만 본다. 뒤쪽 글이 대표나 기다림을 인용해도 AI 몫이고, 머리에 있으면 사용자 몫이다', () => {
     const f = path.join(work, 'owner.md');
     fs.writeFileSync(f, [
-      '- [ ] 공개 점검(대표 물음 「푸시하면 전부 공개 아닌가」): 파일 일반화',
+      '- [ ] 공개 점검(대표 물음 「이대로 올려도 되나」): 파일 일반화',
       '- [ ] 판정 후보(「기다림」을 인용한 멈춤 검사 꼴): 두 상태를 한 번만 판정',
-      '- [ ] 공개 저장소 push: 대표 지시 때',
+      '- [ ] push: 대표 지시 때',
       '- [ ] 대표 확인: 화면',
       '- [ ] 11-10: 효과 견주기',
       '- [ ] 내일부터 지켜보기',
       '',
     ].join('\n'));
-    assert.deepEqual(openBoxes([f]).map((x) => x.line.split(':')[0]), ['공개 점검(대표 물음 「푸시하면 전부 공개 아닌가」)', '판정 후보(「기다림」을 인용한 멈춤 검사 꼴)']);
+    assert.deepEqual(openBoxes([f]).map((x) => x.line.split(':')[0]), ['공개 점검(대표 물음 「이대로 올려도 되나」)', '판정 후보(「기다림」을 인용한 멈춤 검사 꼴)']);
   });
   it('「남은 물음」, 「남은 일」 절의 AI 몫 항목도 남은 일로 센다. 풀림, 없음, 대표 몫은 세지 않는다', () => {
     const f = path.join(work, 'ask.md');
@@ -740,31 +823,31 @@ describe('stall-check 열린 칸 대조: 「더 없어?」 정정 7건 되돌려
 describe('stall-check TaskStop으로 멈춘 실무자는 기다림 기억에서 지운다', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'stall-taskstop-'));
   const note = (id, summary, at) => ({ type: 'queue-operation', operation: 'enqueue', timestamp: at, content: `<task-notification>\n<task-id>${id}</task-id>\n<status>completed</status>\n<summary>${summary}</summary>\n</task-notification>` });
-  // 11-08 07:28Z 실제 꼴: TaskStop 결과는 user 줄의 tool_result이고 toolUseResult.task_id에 id가 있다.
-  const stopped = (id, at) => ({ type: 'user', timestamp: at, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_x', content: `{"message":"Successfully stopped task: ${id} (구현과 문서: 바퀴 2 묶음 가)","task_id":"${id}"}` }] }, toolUseResult: { message: `Successfully stopped task: ${id} (구현과 문서)`, task_id: id, task_type: 'local_agent' } });
-  const file = (name, rows) => { const f = path.join(tmp, `${name}.jsonl`); fs.writeFileSync(f, rows.map((r) => JSON.stringify(r)).join('\n') + '\n'); return pend(f, 'a0beb944516e445be'); };
-  const wait = note('a0beb944516e445be', 'Agent "구현과 문서: 바퀴 2 묶음 가" is waiting on its own background work', '2026-11-08T06:53:00Z');
+  // 실제 꼴: TaskStop 결과는 user 줄의 tool_result이고 toolUseResult.task_id에 id가 있다.
+  const stopped = (id, at) => ({ type: 'user', timestamp: at, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_x', content: `{"message":"Successfully stopped task: ${id} (구현과 문서: 견본 묶음)","task_id":"${id}"}` }] }, toolUseResult: { message: `Successfully stopped task: ${id} (구현과 문서)`, task_id: id, task_type: 'local_agent' } });
+  const file = (name, rows) => { const f = path.join(tmp, `${name}.jsonl`); fs.writeFileSync(f, rows.map((r) => JSON.stringify(r)).join('\n') + '\n'); return pend(f, 'a1111111111111111'); };
+  const wait = note('a1111111111111111', 'Agent "구현과 문서: 견본 묶음" is waiting on its own background work', '2026-11-08T06:53:00Z');
   const wakeOne = { id: 'c1', schedule: '13 16 8 11 *', recurring: false, prompt: '<check-in> 뒤 작업 확인: …' };
   const NOW = new Date('2026-11-08T07:30:00Z');
-  const done = [task('a0beb944516e445be', 'subagent', { status: 'completed' })];
+  const done = [task('a1111111111111111', 'subagent', { status: 'completed' })];
 
   it('TaskStop 성공 결과의 task_id를 읽는다. 도구 결과에 인용된 글과 실패 결과는 세지 않는다', () => {
-    const lines = [stopped('a0beb944516e445be', '2026-11-08T07:28:13Z'), { type: 'user', timestamp: 'x', message: { content: 'Successfully stopped task: zzz' } }].map((r) => JSON.stringify(r));
-    assert.deepEqual(stopNotes(lines).map((x) => x.id), ['a0beb944516e445be']);
+    const lines = [stopped('a1111111111111111', '2026-11-08T07:28:13Z'), { type: 'user', timestamp: 'x', message: { content: 'Successfully stopped task: zzz' } }].map((r) => JSON.stringify(r));
+    assert.deepEqual(stopNotes(lines).map((x) => x.id), ['a1111111111111111']);
   });
   it('기다림 알림 뒤에 TaskStop 성공이 있으면 기다리는 대상에서 빼고, 깨우는 예약이 남았으면 지우게 한다. 멈추지 않았으면 그대로 기다린다', () => {
     const before = file('wait-only', [wait]);
-    assert.match(check(stop({ session_id: `stall-test-${process.pid}-ts0`, transcript_path: before, background_tasks: done }), NOW).reason, /^실무자 기다림: .*a0beb944516e445be/);
-    const after = file('wait-stop', [wait, stopped('a0beb944516e445be', '2026-11-08T07:28:13Z')]);
+    assert.match(check(stop({ session_id: `stall-test-${process.pid}-ts0`, transcript_path: before, background_tasks: done }), NOW).reason, /^실무자 기다림: .*a1111111111111111/);
+    const after = file('wait-stop', [wait, stopped('a1111111111111111', '2026-11-08T07:28:13Z')]);
     assert.equal(check(stop({ session_id: `stall-test-${process.pid}-ts1`, transcript_path: after, background_tasks: done }), NOW), null);
     assert.match(check(stop({ session_id: `stall-test-${process.pid}-ts2`, transcript_path: after, background_tasks: done, session_crons: [wakeOne] }), NOW).reason, /^예약 정리/);
   });
   it('멈춘 뒤에 다시 기다림 알림이 오면 다시 기다리고, 알림 기록이 기록 끝에서 밀려난 뒤에 멈춰도 기억에서 지운다', () => {
-    const again = file('stop-wait', [stopped('a0beb944516e445be', '2026-11-08T07:10:00Z'), note('a0beb944516e445be', 'Agent "구현과 문서" is waiting on its own background work', '2026-11-08T07:20:00Z')]);
+    const again = file('stop-wait', [stopped('a1111111111111111', '2026-11-08T07:10:00Z'), note('a1111111111111111', 'Agent "구현과 문서" is waiting on its own background work', '2026-11-08T07:20:00Z')]);
     assert.match(check(stop({ session_id: `stall-test-${process.pid}-ts3`, transcript_path: again, background_tasks: done }), NOW).reason, /^실무자 기다림/);
     const sid = `stall-test-${process.pid}-ts4`;
     assert.match(check(stop({ session_id: sid, transcript_path: file('mem1', [wait]), background_tasks: done }), NOW).reason, /^실무자 기다림/);
-    assert.equal(check(stop({ session_id: sid, transcript_path: file('mem2', [stopped('a0beb944516e445be', '2026-11-08T07:28:13Z')]), background_tasks: done }), NOW), null);
+    assert.equal(check(stop({ session_id: sid, transcript_path: file('mem2', [stopped('a1111111111111111', '2026-11-08T07:28:13Z')]), background_tasks: done }), NOW), null);
   });
 });
 
@@ -785,7 +868,7 @@ describe('stall-check 진행 기록 폴더는 설정으로 더한다', () => {
   const edit = (f) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', name: 'Edit', input: { file_path: f } }] } });
   let k = 0;
   const run = () => {
-    fs.writeFileSync(progress, '- [ ] 사과 화면 남은 일\n');
+    fs.writeFileSync(progress, '- [ ] 목록 화면 남은 일\n');
     const t = path.join(root, `t${k}.jsonl`);
     fs.writeFileSync(t, JSON.stringify(edit(progress)) + '\n');
     return check({ ...stop(), session_id: `stall-test-${process.pid}-dirs${k++}`, transcript_path: t, last_assistant_message: '**⑧ 다음**\n- AI: 없음\n- 대표: 없음' });
@@ -800,7 +883,7 @@ describe('stall-check 진행 기록 폴더는 설정으로 더한다', () => {
   it('progressDirs에 적은 폴더(하위 폴더 포함)에서 이번 세션이 고친 기록도 열린 칸 대조에 든다. 위로 벗어나는 경로와 빈 값은 무시한다', () => {
     const cfg = { progressDirs: ['./docs/_temp/', '', '../x', 7, 'docs/_temp'] };
     assert.deepEqual(withConfig(cfg, progressDirs), ['docs/plan/work', 'docs/_temp']);
-    assert.match(withConfig(cfg, run).reason, /^열린 칸 대조: .*「사과 화면 남은 일」\(progress\.md\)/);
+    assert.match(withConfig(cfg, run).reason, /^열린 칸 대조: .*「목록 화면 남은 일」\(progress\.md\)/);
   });
   it('셸 명령으로 고친 설정 폴더 안 기록도 이번 세션이 고친 것으로 본다', () => {
     const dirs = ['docs/plan/work', 'docs/_temp'];
@@ -843,8 +926,8 @@ describe('stall-check 열린 칸 대조: 워크트리 경로', () => {
   });
 });
 
-// 끝 보고의 남은 일(결정 「끝 보고의 남은 일」, 11-09): 진행 기록의 닫히지 않은 AI 몫 줄 수를 「다음」 칸에 「남은 일 N건」으로 밝히게 한다.
-// 아래 두 꼴은 대표가 「이거만 하면 끝이야?」, 「찾았던 결함도 다 해결된 거지?」를 되물은 11-08 실제 답 둘을 꼴만 줄인 것이다.
+// 끝 보고의 남은 일: 진행 기록의 닫히지 않은 AI 몫 줄 수를 「다음」 칸에 「남은 일 N건」으로 밝히게 한다.
+// 아래 두 꼴은 사용자가 끝난 것인지 되묻게 만든 답 둘을 꼴만 줄인 것이다.
 describe('stall-check 남은 일 수', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'stall-left-'));
   const work = path.join(root, 'docs', 'plan', 'work');
@@ -858,33 +941,38 @@ describe('stall-check 남은 일 수', () => {
     return check({ ...stop(), session_id: `stall-test-${process.pid}-left${q++}`, transcript_path: t, last_assistant_message: text, ...over });
   };
   // 사례 1 꼴: 진행 기록에 판정 둘과 도구 만들기가 남았는데 답은 「하루치 기록이 쌓이면 판정」 하나만 보였다.
-  const KIT = '# 진행\n- [x] 바퀴 12 판정\n- [ ] 바퀴 13 판정(하루치 기록이 쌓인 뒤)\n- [ ] 따르는 비율을 세는 도구 만들기\n- [ ] 바꾼 장치의 하루 막음 수를 전과 견주기\n- [ ] 공개 저장소 push: 대표 지시 때\n';
-  const ONE = '정리를 마쳤습니다.\n\n**다음**\n- AI: 오늘 하루치 기록이 쌓이면 열세 번째 판정을 맡깁니다.\n- 대표님: 패널에서 그림이 보이는지 봐 주세요.\n\n기다림: 오늘 하루치 기록';
+  const KIT = '# 진행\n- [x] 첫째 판정\n- [ ] 둘째 판정(하루치 기록이 쌓인 뒤)\n- [ ] 따르는 비율을 세는 도구 만들기\n- [ ] 바꾼 장치의 하루 막음 수를 전과 견주기\n- [ ] push: 대표 지시 때\n';
+  const ONE = '정리를 마쳤습니다.\n\n**다음**\n- AI: 오늘 하루치 기록이 쌓이면 열세 번째 판정을 맡깁니다.\n- 대표님: 화면에서 그림이 보이는지 봐 주세요.\n\n기다림: 오늘 하루치 기록';
   // 사례 2 꼴: 진행 기록 「남은 것」 절에 묶음과 옮길 일이 남았는데 답은 실무자 둘 기다림만 보였다. 그때 실무자 둘이 돌고 있었다.
-  const MINI = '# 화면 고치기\n## 한 것\n- 홈 합침\n## 남은 것\n- 묶음 3, 4, 2, 5, 1\n- 앞 작업에서 넘긴 작은 고칠 거리를 할 일 목록에 옮긴다\n- 대표 확인: 목업\n';
-  const WAIT = '홈을 합쳤고 화면 고침을 실무자 둘에게 맡겼습니다.\n\n**다음**\n- AI: 두 실무자가 끝나면 판정하고 합칩니다.\n- 대표: 없습니다.\n- 기다림: 본 화면 실무자, 결과 화면 실무자';
+  const LEFT_SECTION = '# 화면 고치기\n## 한 것\n- 목록 화면 합침\n## 남은 것\n- 묶음 3, 4, 2, 5, 1\n- 앞 작업에서 넘긴 작은 고칠 거리를 할 일 목록에 옮긴다\n- 대표 확인: 목업\n';
+  const WAIT = '목록 화면을 합쳤고 화면 고침을 실무자 둘에게 맡겼습니다.\n\n**다음**\n- AI: 두 실무자가 끝나면 판정하고 합칩니다.\n- 대표: 없습니다.\n- 기다림: 목록 화면 실무자, 설정 화면 실무자';
   const counted = (out) => (out?.reason || '').includes('남은 일 수:');
   const busy = { background_tasks: [task('w1', 'subagent'), task('w2', 'subagent')], session_crons: [checkin('c1')] };
 
   it('사례 1 꼴: 「다음」 칸에 「남은 일 N건」이 없으면 닫히지 않은 AI 몫 줄 수와 진행 기록별 목록을 실어 한 번 막는다. 사용자 몫 줄은 세지 않는다', () => {
     const out = run(ONE, KIT);
-    assert.match(out.reason, /남은 일 수: 이번 세션에서 고친 진행 기록에 닫히지 않은 AI 몫 줄이 3건 있다\(left-\d+\.md 3건\(「바퀴 13 판정\(하루치 기록이 쌓인 뒤\)」, 「따르는 비율을 세는 도구 만들기」, 「바꾼 장치의 하루 막음 수를 전과 견주기」\)\)/);
+    assert.match(out.reason, /남은 일 수: 이번 세션에서 고친 진행 기록에 닫히지 않은 AI 몫 줄이 3건 있다\(left-\d+\.md 3건\(「둘째 판정\(하루치 기록이 쌓인 뒤\)」, 「따르는 비율을 세는 도구 만들기」, 「바꾼 장치의 하루 막음 수를 전과 견주기」\)\)/);
     assert.match(out.reason, /「남은 일 3건」 한 줄과 묶음/);
     assert.doesNotMatch(out.reason, /push/);
     assert.ok(out.blockNames.includes('멈춤 검사 남은 일 수'));
   });
   it('사례 2 꼴: 「남은 것」 절 항목도 세고, 실무자가 도는 동안의 끝 보고도 본다(열린 칸 대조는 도는 동안 쉬지만 이 판정은 쉬지 않는다)', () => {
-    const out = run(WAIT, MINI, busy);
+    const out = run(WAIT, LEFT_SECTION, busy);
     assert.match(out.reason, /^남은 일 수: .*줄이 2건 있다\(left-\d+\.md 2건\(「묶음 3, 4, 2, 5, 1」, 「앞 작업에서 넘긴 작은 고칠 거리를 할 일 목록에 옮긴다」\)\)/);
     assert.deepEqual(out.blockNames, ['멈춤 검사 남은 일 수']);
   });
+  it('「남은 것」 절의 항목이 모두 닫은 칸(- [x])이면 남은 일로 세지 않는다', () => {
+    const DONE = '# 화면 고치기\n## 남은 것\n- [x] 묶음 3, 4, 2, 5, 1\n- [X] 앞 작업에서 넘긴 작은 고칠 거리를 옮긴다\n';
+    assert.equal(counted(run(ONE, DONE)), false);
+  });
+
   it('「남은 일 N건」(N개, N가지, 남은 것 N건도) 줄이 있으면 막지 않는다. 수가 센 것과 달라도 줄만 본다', () => {
     for (const line of ['남은 일 3건', '남은 일: 0건이 아니라 남은 일 5개', '남은 것 2가지']) assert.equal(counted(run(`${ONE}\n- ${line}`, KIT)), false, line);
-    assert.equal(run(`${WAIT}\n- 남은 일 2건: 묶음 3, 4, 2, 5, 1과 할 일 옮기기`, MINI, busy), null);
+    assert.equal(run(`${WAIT}\n- 남은 일 2건: 묶음 3, 4, 2, 5, 1과 할 일 옮기기`, LEFT_SECTION, busy), null);
   });
   it('「다음」 칸이 없는 답, 사용자에게 답을 청하는 답, 정할 것이 든 답, 한 번 막은 뒤, 닫히지 않은 AI 몫 줄이 없을 때는 막지 않는다(열린 칸 대조는 따로 본다)', () => {
     assert.equal(counted(run(`정리를 마쳤습니다. ${'고친 것을 설명합니다. '.repeat(10)}`, KIT)), false);
-    assert.equal(run(ONE.replace('패널에서 그림이 보이는지 봐 주세요.', 'a나 b를 골라 주세요.'), KIT), null);
+    assert.equal(run(ONE.replace('화면에서 그림이 보이는지 봐 주세요.', 'a나 b를 골라 주세요.'), KIT), null);
     assert.equal(counted(run(`${ONE}\n\n**정할 것**\n1. 범위를 줄일지 (정책)\n   - a. 줄인다\n   - b. 그대로`, KIT)), false);
     assert.equal(run(ONE, KIT, { stop_hook_active: true }), null);
     assert.equal(run(ONE, '# 진행\n- [x] 끝\n- [ ] 대표 확인: 화면\n'), null);
@@ -905,13 +993,13 @@ describe('stall-check 남은 일 수', () => {
     const before = recordRows('hook-false-positive.tsv').length;
     const file = path.join(work, 'fp.md');
     const a = `stall-test-${process.pid}-leftfp-a`;
-    assert.match(run(WAIT, MINI, { ...busy, session_id: a }, file).reason, /^남은 일 수/);
-    assert.equal(run(WAIT, MINI, { ...busy, session_id: a, stop_hook_active: true }, file), null);
+    assert.match(run(WAIT, LEFT_SECTION, { ...busy, session_id: a }, file).reason, /^남은 일 수/);
+    assert.equal(run(WAIT, LEFT_SECTION, { ...busy, session_id: a, stop_hook_active: true }, file), null);
     const rows = recordRows('hook-false-positive.tsv').slice(before);
     assert.deepEqual(rows.map((r) => r[2]), ['멈춤 검사 남은 일 수']);
     const b = `stall-test-${process.pid}-leftfp-b`;
-    assert.match(run(WAIT, MINI, { ...busy, session_id: b }, file).reason, /^남은 일 수/);
-    assert.equal(run(WAIT, MINI.replace('- 묶음 3, 4, 2, 5, 1\n', ''), { ...busy, session_id: b, stop_hook_active: true }, file), null);
+    assert.match(run(WAIT, LEFT_SECTION, { ...busy, session_id: b }, file).reason, /^남은 일 수/);
+    assert.equal(run(WAIT, LEFT_SECTION.replace('- 묶음 3, 4, 2, 5, 1\n', ''), { ...busy, session_id: b, stop_hook_active: true }, file), null);
     assert.equal(recordRows('hook-false-positive.tsv').slice(before).length, 1);
   });
 });
@@ -972,5 +1060,74 @@ describe('stall-check 막음 기록', () => {
     assert.match(run(b, false, '- [ ] 설치본에 반영\n').reason, /^열린 칸 대조/);
     assert.equal(run(b, true, '- [x] 설치본에 반영\n'), null);
     assert.equal(recordRows('hook-false-positive.tsv').slice(before).length, 1);
+  });
+});
+
+describe('stall-check 사용자 몫 대조와 막다른 끝', () => {
+  const next = (ai, user, tail = '') => `고쳤습니다.\n\n**다음**\n\n- AI: ${ai}\n- 대표: ${user}${tail}`;
+  it('사용자 줄, 기다림 줄, 답 뒤 AI 줄이 앞 답을 가리키면 다시 적게 한다. 다시 적었거나 추천을 붙여 풀었으면 넘긴다', () => {
+    assert.equal(userShare(next('검수 결과가 오면 고칩니다.', '보낸 그림 아홉 장을 보시고 고칠 곳이 있으면 알려 주세요.')).name, '사용자 몫 대조');
+    assert.match(userShare(next('없음', '이번 일로 하실 것은 없습니다.', '\n\n기다림: 앞서 여쭌 결정 둘')).say, /앞 답으로 가리킨다\(「앞서 여쭌 결정 둘」\)/);
+    assert.match(userShare('끝.\n\n**다음**\n- AI(답 뒤): 앞서 여쭌 결정 둘이 정해지면 고칩니다.\n- 대표: 없음').say, /앞 답으로 가리킨다/);
+    assert.equal(userShare(next('없음', '앞 답의 1~3을 짧게 다시 적습니다.\n  1. 새 프로젝트를 만듭니다.')), null);
+    assert.equal(userShare(next('없음', '도움말을 넣을지(앞 답의 a 지금처럼 없음 추천, b 넣기) (올릴 것: 기획)')), null);
+    assert.equal(userShare(next('앞서 여쭌 결정 둘이 정해지면 고칩니다.', '없음')), null, '답 뒤 표지 없는 AI 줄은 보지 않는다');
+    assert.equal(userShare(next('없음', '없음', '\n\n기다림: 실무자가 보낸 파일의 검수 결과')), null);
+  });
+  it('그 답에서 보낸 것을 가리킨 줄과 가리킨 줄 아래에 두 줄 넘게 다시 풀어 적은 줄은 둔다. 보내지 않은 답과 한 줄만 붙인 줄은 묻는다', () => {
+    const sent = '전후 그림 세 장을 보내 드렸습니다.\n\n**다음**\n\n- AI: 없음\n- 대표: 보낸 그림을 보시고 고칠 곳을 알려 주세요.';
+    assert.equal(userShare(sent), null);
+    assert.equal(userShare(sent.replace('보내 드렸습니다', '다시 확인했습니다')).name, '사용자 몫 대조');
+    assert.equal(userShare(sent.replace('보낸 그림을 보시고', '앞서 여쭌 결정과 보낸 그림을 보시고')).name, '사용자 몫 대조');
+    const kan = '앞서 여쭌 넷을 봐 주세요(올릴 것: 정책).';
+    assert.equal(userShare(next('없음', `${kan}\n  - 검색 화면 구현을 시작할지: 이번 주에 시작해야 합니다.\n  - 설정 화면 고침을 main에 넣을지: 넣으면 바로 보입니다.`)), null);
+    assert.equal(userShare(next('없음', `${kan}\n  - 검색 화면과 설정 화면`)).name, '사용자 몫 대조');
+  });
+  it('앞 답을 가리키며 답을 청한 줄에 칸 괄호가 없으면 답 점검의 올릴 것 칸에 맡기고, 칸 괄호가 있으면 여기서 묻는다', () => {
+    const handed = fs.existsSync(require.resolve('../../hooks/stall-check.js').replace(/stall-check\.js$/, 'answer-check.js'));
+    assert.equal(!userShare(next('없음', '앞서 여쭌 정할 것 1번에 답해 주세요.')), handed, '답 점검이 안 깔린 설치에서는 여기서 묻는다');
+    assert.equal(userShare(next('없음', '앞서 여쭌 정할 것 1번에 답해 주세요. (올릴 것: 기획)')).name, '사용자 몫 대조');
+  });
+  it('사용자 줄에서 칸 없이 답을 청하면 정할 것 칸으로 올리게 한다. 칸 괄호가 있거나 정할 것 칸이 있는 답, 머지나 배포를 청한 줄은 넘긴다', () => {
+    const ask = '저장할 때 알림 소리를 낼지 답(추천: 냄)';
+    assert.match(userShare(next('없음', ask, '\n\n기다림: 위 답')).say, /「정할 것」 칸이 없다/);
+    assert.equal(userShare(next('없음', `${ask} (올릴 것: 기획)`)), null);
+    assert.equal(userShare(`끝.\n\n**다음**\n- AI: 없음\n- 대표(올릴 것: 기획): ${ask}`), null, '줄 머리의 칸 괄호도 칸으로 본다');
+    assert.equal(userShare(next('없음', '운영에 내보낼지 답.')), null);
+    assert.equal(userShare(next('없음', '시험 사이트에서 써 보시고 main에 합칠지 답.')), null);
+    assert.equal(userShare(`**정할 것**\n1. 알림 소리를 낼까요? (올릴 것: 기획)\n\n${next('없음', '정할 것 1에 답')}`), null);
+  });
+  it('기다림 줄이 사용자를 기다리는데 사용자 줄이 없음이면 묻는다. 사용자 줄이 없거나 실무자를 기다리거나 push 지시를 기다리면 넘긴다', () => {
+    assert.match(userShare(next('말씀이 오면 고칩니다.', '없습니다.', '\n\n기다림: 대표님 다음 말씀')).say, /사용자 줄에 할 일이 없다/);
+    assert.equal(userShare('끝.\n\n**다음**\n- AI: 결과가 오면 받습니다.\n\n기다림: 대표 검수, 그 뒤 머지를 여쭘'), null);
+    assert.equal(userShare(next('결과가 오면 받습니다.', '없음', '\n\n기다림: 리뷰 실무자 결과')), null);
+    assert.equal(userShare(next('없음', '없음', '\n\n기다림: 대표의 push 지시')), null);
+  });
+  it('남은 일이 있는데 양쪽 줄에 지금 할 일이 없으면 막다른 끝이다. 남은 일이 0건이거나 수가 없거나, AI 할 일이 있거나, 남을 기다리면 넘긴다', () => {
+    const left = (ai, user = '없음', tail = '') => `알겠습니다.\n\n**다음**\n\n남은 일 2건\n- 일하는 방식 2건\n\n- AI: ${ai}\n- 대표: ${user}${tail}`;
+    assert.equal(userShare(left('12-10에 시험 결과를 알립니다.')).name, '막다른 끝');
+    assert.equal(userShare(left('없음.', '지금 하실 일은 없습니다.', '\n\n기다림: 11-13 실험 판정일')).name, '막다른 끝');
+    assert.equal(userShare(left('시험을 돌립니다.')), null);
+    assert.equal(userShare(left('없음', '없음', '\n\n기다림: 리뷰 실무자 결과')), null);
+    assert.equal(userShare(left('없음(실무자 결과는 알림으로 받습니다)')), null);
+    assert.equal(userShare(left('12-10에 시험 결과를 알립니다.').replace('남은 일 2건', '남은 일은 2건')).name, '막다른 끝');
+    assert.equal(userShare(next('없음. 남은 일 0건입니다.', '없음')), null);
+    assert.equal(userShare(next('없음', '없음')), null);
+  });
+  it('같은 줄로는 세션에 한 번만 막고 판정 이름을 붙인다. 막은 뒤 이어 쓴 답과 「다음」 칸이 없는 답은 막지 않는다', () => {
+    const msg = next('검수 결과가 오면 고칩니다.', '보낸 그림 아홉 장을 보시고 고칠 곳이 있으면 알려 주세요.', '\n\n남은 일 1건(합치기)');
+    const sid = `stall-share-${process.pid}`;
+    const first = check({ ...stop(), session_id: sid, last_assistant_message: msg });
+    assert.match(first.reason, /^사용자 몫 대조: /);
+    assert.equal(check({ ...stop(), session_id: sid, last_assistant_message: msg }), null);
+    assert.equal(check({ ...stop(), last_assistant_message: msg, stop_hook_active: true }), null);
+    assert.equal(check(stop({ last_assistant_message: '보낸 그림 아홉 장을 보시고 고칠 곳이 있으면 알려 주세요.' })), null);
+    const deadMsg = (ai) => `알겠습니다.\n\n**다음**\n\n남은 일 2건\n- 일하는 방식 2건\n\n- AI: ${ai}\n- 대표: 없음`;
+    const sid2 = `stall-dead-${process.pid}`;
+    assert.match(check({ ...stop(), session_id: sid2, last_assistant_message: deadMsg('12-10에 시험 결과를 알립니다.') }).reason, /^막다른 끝: /);
+    assert.equal(check({ ...stop(), session_id: sid2, last_assistant_message: deadMsg('없음.') }), null, '남은 일 줄이 같으면 AI 줄이 달라도 다시 막지 않는다');
+    const both = check(stop({ last_assistant_message: `끝.\n\n**다음**\n\n- AI: 시험을 돌립니다.\n\n기다림: 앞서 여쭌 결정 둘` }));
+    assert.match(both.reason, /^이어 하기: /);
+    assert.doesNotMatch(both.reason, /사용자 몫 대조/);
   });
 });

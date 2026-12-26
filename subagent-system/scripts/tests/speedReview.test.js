@@ -15,6 +15,7 @@ import {
   parseSpeedLog,
   speedLogLine,
   pickTarget,
+  pickPair,
   effects,
   qualityVerdict,
 } from '../speedReviewHelpers.js';
@@ -117,13 +118,13 @@ const runOf = (start, totalSec, agents = []) => ({ project: '/p', session: 's', 
 
 describe('cellCandidates', () => {
   it('agentId 뒤에 꼬리가 붙은 줄과 꼬리 없는 줄은 같은 에이전트 한 건으로 센다', () => {
-    const cells = cellCandidates([urow(1, 'sonnet-low', '구현', 'add4fa4fc4b15a337(이어서)', 100), urow(2, 'sonnet-low', '구현', 'add4fa4fc4b15a337', 50)]);
-    assert.deepEqual(cells[0].agents, [{ id: 'add4fa4fc4b15a337', sec: 150, line: 2 }]);
+    const cells = cellCandidates([urow(1, 'sonnet-low', '구현', 'a3333333333333333(이어서)', 100), urow(2, 'sonnet-low', '구현', 'a3333333333333333', 50)]);
+    assert.deepEqual(cells[0].agents, [{ id: 'a3333333333333333', sec: 150, line: 2 }]);
   });
 
   it('이름이 붙은 서로 다른 agentId는 앞 16진수가 같아도 서로 다른 에이전트 둘로 센다', () => {
-    const cells = cellCandidates([urow(1, 'sonnet-low', '구현', 'acab-qr-1d6679cb720078db', 100), urow(2, 'sonnet-low', '구현', 'acab-wide-mock-4fb2a6f9d81863d8', 50)]);
-    assert.deepEqual(cells[0].agents.map((a) => a.id), ['acab-qr-1d6679cb720078db', 'acab-wide-mock-4fb2a6f9d81863d8']);
+    const cells = cellCandidates([urow(1, 'sonnet-low', '구현', 'aabc-one-1111111111111111', 100), urow(2, 'sonnet-low', '구현', 'aabc-two-2222222222222222', 50)]);
+    assert.deepEqual(cells[0].agents.map((a) => a.id), ['aabc-one-1111111111111111', 'aabc-two-2222222222222222']);
   });
 
   it('회고 자체의 일 종류는 후보에서 뺀다', () => {
@@ -151,6 +152,20 @@ describe('speedLog', () => {
     const line = speedLogLine({ ...entry, note: 'a\tb\nc' });
     assert.equal(line.split('\n').length, 1);
     assert.equal(parseSpeedLog(line)[0].note, 'a b c');
+  });
+});
+
+describe('pickPair', () => {
+  it('빠른 회차는 느린 회차와 같은 프로젝트에서 고른다', () => {
+    const r = pickPair([{ id: 'a', sec: 900, proj: 'P' }, { id: 'b', sec: 300, proj: 'P' }, { id: 'c', sec: 30, proj: 'Q' }]);
+    assert.equal(r.slow.id, 'a');
+    assert.equal(r.fast.id, 'b');
+    assert.equal(r.sameProject, true);
+  });
+  it('같은 프로젝트의 다른 회차가 없으면 전체에서 고르고 알린다', () => {
+    const r = pickPair([{ id: 'a', sec: 900, proj: 'P' }, { id: 'c', sec: 30, proj: 'Q' }, { id: 'd', sec: 60, proj: null }]);
+    assert.equal(r.fast.id, 'c');
+    assert.equal(r.sameProject, false);
   });
 });
 
@@ -218,6 +233,19 @@ describe('effects', () => {
   });
 });
 
+describe('effects 되돌림', () => {
+  it('같은 대상에 뒤 되돌림 줄이 있으면 그 앞 개선은 효과에서 빠지고, 다른 대상의 되돌림은 상관없다', () => {
+    const at = '2026-10-10T00:00:00.000Z';
+    const applied = { at, type: '적용', target: '칸:sonnet-medium/A', what: '속도 개선', beforeAvg: 900, beforeCount: 3, usageLines: 10, note: '' };
+    const cell = cellOf('sonnet-medium', 'A', [{ id: 'n1', sec: 200, line: 11 }]);
+    const later = new Date(Date.parse(at) + 3600 * 1000).toISOString();
+    const undo = { ...applied, at: later, what: '되돌림', note: '키트 abc' };
+    assert.deepEqual(effects({ speedLog: [applied, undo], cellsAll: [cell], proceduresAll: [] }), []);
+    const other = { ...undo, target: '칸:opus-high/다른 일' };
+    assert.equal(effects({ speedLog: [applied, other], cellsAll: [cell], proceduresAll: [] }).length, 1);
+  });
+});
+
 describe('qualityVerdict', () => {
   const q = (o) => qualityVerdict({ beforeBad: 0, beforeCount: 5, afterBad: 0, afterCount: 4, ...o });
 
@@ -270,17 +298,19 @@ const jl = (rows) => rows.map((r) => JSON.stringify(r)).join('\n') + '\n';
 const at = (sec) => new Date(Date.UTC(2026, 9, 10, 0, 0, sec)).toISOString();
 
 // 설정 폴더와 기록 폴더를 임시 폴더로 바꿔 실제 기록을 읽거나 쓰지 않는다.
-function cliSetup({ usage = null, transcripts = [], session = null } = {}) {
+function cliSetup({ usage = null, transcripts = [], workflow = [], session = null } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'speed-cli-'));
   tempRoots.push(root);
   const claude = path.join(root, 'claude');
   const records = path.join(root, 'records');
   const proj = path.join(claude, 'projects', '-work-proj');
-  fs.mkdirSync(path.join(proj, SESSION, 'subagents'), { recursive: true });
+  const sub = path.join(proj, SESSION, 'subagents');
+  const run = path.join(sub, 'workflows', 'wf_1');
+  fs.mkdirSync(run, { recursive: true });
   fs.mkdirSync(records, { recursive: true });
-  for (const id of transcripts) {
+  for (const [id, dir] of [...transcripts.map((id) => [id, sub]), ...workflow.map((id) => [id, run])]) {
     fs.writeFileSync(
-      path.join(proj, SESSION, 'subagents', `agent-${id}.jsonl`),
+      path.join(dir, `agent-${id}.jsonl`),
       jl([
         { type: 'user', timestamp: at(0), message: { content: 'go' } },
         { type: 'assistant', timestamp: at(10), uuid: `${id}-a1`, message: { id: `${id}-m1`, content: [{ type: 'tool_use', id: `${id}-t1`, name: 'Bash', input: { command: LONG_CMD } }] } },
@@ -312,6 +342,15 @@ describe('speed-review.js --pick', () => {
     assert.match(doc, /긴 도구 호출/);
     assert.ok(doc.includes(LONG_CMD));
     assert.match(doc, /gone-script\.mjs[^\n]*지워짐/);
+  });
+
+  it('Workflow로 띄운 에이전트의 대화 기록도 찾아 같은 프로젝트의 회차로 견준다', () => {
+    const { env, out } = cliSetup({ usage: CELL_A, transcripts: ['a1'], workflow: ['a2', 'a3'] });
+    cli(['--pick', '--out', out], env);
+    const doc = fs.readFileSync(out, 'utf8');
+    assert.match(doc, /기록 없음 0건/);
+    assert.doesNotMatch(doc, /같은 프로젝트의 다른 회차가 없어/);
+    assert.ok(doc.includes(`${SESSION}/agent-a2`), '세션 이름은 workflows 폴더가 아니라 세션 폴더에서 읽는다');
   });
 
   it('사용 기록의 agentId가 대화 기록 파일 이름의 앞부분이어도 대화 기록을 찾는다', () => {

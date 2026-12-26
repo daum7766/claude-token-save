@@ -171,6 +171,40 @@ describe('git-discard-guard: stash', () => {
   });
 });
 
+describe('git-discard-guard: 파이프 뒤 && git', () => {
+  const chain = (command) => run('git-discard-guard.js', { tool_name: 'Bash', tool_input: { command }, cwd: WT }, cfg());
+
+  it('파이프가 든 명령 뒤에 &&로 잇는 커밋, 머지, 푸시, 리베이스, 워크트리 지우기, 가지 지우기는 막고 까닭에 pipefail을 싣는다', () => {
+    const blocked = [
+      'pytest -q 2>&1 | tail -3 && git add a && git commit -m x',
+      'npm test | tail -1 && git commit -m "a | b"',
+      'git merge --ff-only wt/x | tail -2 && git worktree remove .claude/worktrees/x',
+      'make | grep ok && git -C repo merge --ff-only b',
+      'cd x && node t.js | tail && git push',
+      'pytest | tail && git rebase main',
+      'pytest | tail && git branch -d wt/x',
+      'pytest | tail && GIT_EDITOR=true git commit',
+    ];
+    for (const c of blocked) assert.equal(decision(chain(c)), 'deny', c);
+    assert.match(chain(blocked[0]).permissionDecisionReason, /git commit.*set -o pipefail/);
+  });
+
+  it('pipefail을 둔 명령, 파이프가 git 뒤에만 있는 명령, ||, 따옴표 안 |, heredoc, 커밋이 아닌 git은 둔다', () => {
+    const passed = [
+      'set -o pipefail && pytest | tail -3 && git commit -m x',
+      'git add a && git commit -m x | tail -1',
+      'git log --oneline | head -3',
+      'pytest || true && git commit -m x',
+      'echo "a|b" && git commit -m x',
+      "grep 'x|y' f && git commit -m x",
+      "cat > f <<'EOF'\na | b\nEOF\ngit add f && git commit -m x",
+      'pytest | tail -3 && git status',
+      'pytest | tail -3 ; echo done',
+    ];
+    for (const c of passed) assert.equal(chain(c), null, c);
+  });
+});
+
 describe('supabase-sql-guard', { skip: missingFiles('subagent-system/hooks/supabase-sql-guard.js') }, () => {
   const sql = (query) => run('supabase-sql-guard.js', { tool_name: 'mcp__supabase__execute_sql', tool_input: { query } }, cfg());
 

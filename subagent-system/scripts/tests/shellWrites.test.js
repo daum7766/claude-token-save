@@ -15,7 +15,7 @@ const files = (cmd, cwd = CWD) => shellWrittenFiles(cmd, cwd, HOME);
 const SKIP = { skip: missingFiles('subagent-system/hooks/bashTargets.cjs') };
 
 describe('shellWrittenFiles: 셸 명령이 쓰는 파일', SKIP, () => {
-  it('cd 뒤 상대경로는 작업 폴더가 아니라 cd 대상 기준으로 푼다(11-08 08:16:25Z 꼴)', () => {
+  it('cd 뒤 상대경로는 작업 폴더가 아니라 cd 대상 기준으로 푼다', () => {
     assert.deepEqual(files("cd ~/.claude && cat >> docs/plan/work/p.md <<'EOF'\nx\nEOF"), [`${HOME}/.claude/docs/plan/work/p.md`]);
     assert.deepEqual(files('cd /elsewhere && echo x >> docs/plan/work/p.md'), ['/elsewhere/docs/plan/work/p.md']);
     assert.deepEqual(files('cd ~/.claude/docs/plan/work && echo x > p.md'), [`${HOME}/.claude/docs/plan/work/p.md`]);

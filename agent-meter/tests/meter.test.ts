@@ -1,20 +1,23 @@
 import { expect, mock, test } from 'claude-code/testing'
+import { noteRenderMiss, resolveParts } from '../hooks/register'
 
 // classic 훅 없이 세션 id로 기록 파일을 찾는 길을 시험에 깐다. 권한 모드는 그 파일의 마지막 permission-mode 줄에서 온다
 const CFG = '/cfg'
 const SESSION_ID = 's1'
 const TRANSCRIPT = `${CFG}/projects/p1/${SESSION_ID}.jsonl`
 type Handlers = Parameters<Parameters<typeof test>[2]>[1]
-function wireSession(on: Handlers, id: string = SESSION_ID, files: string[] = [TRANSCRIPT], mtime: () => number = () => 1) {
+function wireSession(on: Handlers, id: string = SESSION_ID, files: string[] = [TRANSCRIPT], mtime: () => number = () => 1, size: () => number = () => 1) {
   on('session.id', () => ({ value: id }) as never)
   on('fs.list', (_$, e) => ((e as { path?: string }).path === `${CFG}/projects` ? { value: [{ name: 'p1', kind: 'dir', size: 0, isLink: false }] } : { deny: 'ENOENT' }) as never)
   on('fs.exists', (_$, e) => ({ value: files.includes((e as { path: string }).path) }) as never)
-  on('fs.stat', (_$, e) => (files.includes((e as { path: string }).path) ? { value: { kind: 'file', size: 1, mtimeMs: mtime(), isLink: false } } : { deny: 'ENOENT' }) as never)
+  on('fs.stat', (_$, e) => (files.includes((e as { path: string }).path) ? { value: { kind: 'file', size: size(), mtimeMs: mtime(), isLink: false } } : { deny: 'ENOENT' }) as never)
 }
 const configDirEnv = (_$: unknown, e: unknown) => ({ value: (e as { name?: string }).name === 'CLAUDE_CONFIG_DIR' ? CFG : undefined }) as never
 // 기록 파일의 permission-mode 줄을 읽는 sh -c grep 호출에 답한다. 다른 호출이면 undefined
+let permReads: (string | undefined)[] = []
 function permRun(e: { argv: string[] }, mode = 'bypassPermissions') {
   if (e.argv[0] !== 'sh' || !e.argv[2]?.includes('permission-mode')) return undefined
+  permReads.push(e.argv[5])
   const line = JSON.stringify({ type: 'permission-mode', permissionMode: mode, sessionId: SESSION_ID })
   return { value: { exitCode: 0, stdout: `${line}\n`, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } } as never
 }
@@ -28,7 +31,8 @@ const usage = (model: string) => ({
 })
 
 
-test('입력창 아래 힌트 줄과 함께 메인 줄을 늘 그리고, 요청 뒤에는 에이전트별 사용량과 캐시 만료 정보를 그린다', { timeoutMs: 30_000 }, async ($, on) => {
+// 흉내 시계를 수십 분 돌려 혼자서도 20초 안팎이 걸려, 컴퓨터에 부하가 크면 30초 제한에 걸려 실패처럼 보인다
+test('입력창 아래 힌트 줄과 함께 메인 줄을 늘 그리고, 요청 뒤에는 에이전트별 사용량과 캐시 만료 정보를 그린다', { timeoutMs: 90_000 }, async ($, on) => {
   const clock = mock.clock(on)
   const toasts: string[] = []
   on('agent.list', () => ({ value: [{ id: 'a1', type: 'sonnet-medium', description: '문서 검수', status: 'running' as const }] }))
@@ -993,7 +997,8 @@ test('건너뛰기 알림은 압축이 불리지 않는 사이에 메인이 요�
   expect(allToasts.filter(t => t === SKIP_TOAST)).toHaveLength(2)
 })
 
-test('차례를 끝내고 뒤 작업을 기다리는 서브에이전트는 표에 남기고 경과 칸에 대기 분을 쓴다', { timeoutMs: 30_000 }, async ($, on) => {
+// 흉내 시계를 수십 분 돌려 혼자서도 20초 안팎이 걸려, 컴퓨터에 부하가 크면 30초 제한에 걸려 실패처럼 보인다
+test('차례를 끝내고 뒤 작업을 기다리는 서브에이전트는 표에 남기고 경과 칸에 대기 분을 쓴다', { timeoutMs: 90_000 }, async ($, on) => {
   const clock = mock.clock(on)
   let status: 'running' | 'waiting' | 'completed' = 'running'
   on('agent.list', () => {
@@ -1084,6 +1089,24 @@ test('기록 파일의 권한 모드가 shift+tab으로 바뀌면 다음 갱신�
   expect(await margin()).toContain(planMargin)
 })
 
+test('기록 파일은 처음 한 번만 전체를 읽고, 그 뒤에는 앞에서 읽은 끝에서 조금 겹친 자리부터 읽으며, 파일이 줄면 다시 전체를 읽는다', { timeoutMs: 30_000 }, async ($, on) => {
+  let mtimeMs = 1
+  let size = 500_000_000
+  permReads = []
+  const clock = baseHandlers(on, { env: { CLAUDE_CONFIG_DIR: CFG }, mode: () => 'plan' })
+  wireSession(on, SESSION_ID, [TRANSCRIPT], () => mtimeMs, () => size)
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  expect(permReads).toEqual([undefined])
+  mtimeMs = 2
+  size = 500_100_000
+  await clock.advance(6000)
+  expect(permReads).toEqual([undefined, String(500_000_000 - 4096 + 1)])
+  mtimeMs = 3
+  size = 1000
+  await clock.advance(6000)
+  expect(permReads).toEqual([undefined, String(500_000_000 - 4096 + 1), undefined])
+})
+
 test('claude-fable-5-2는 내장 요율로 계산하고 어림 표시가 없다', { timeoutMs: 30_000 }, async ($, on) => {
   const { step } = await mainCost($, on, () => null, undefined, undefined, 'claude-fable-5-2')
   expect(await step('t1')).toBe('$0.27')
@@ -1098,11 +1121,92 @@ test('표에 없는 모델은 같은 계열에서 가장 높은 버전의 요율
 
 test('계열을 아는 모델이 표에 없고 새 모델 id여도 내장 표의 같은 계열 요율로 어림한다', { timeoutMs: 30_000 }, async ($, on) => {
   const { step } = await mainCost($, on, () => null, undefined, undefined, 'claude-sonnet-5-9')
-  // sonnet 5.5: 2000+40000+10000+20000 = 72000
+  // sonnet 5.6: 2000+40000+10000+20000 = 72000
   expect(await step('t1')).toBe('≈$0.07')
 })
 
 test('계열도 모르는 모델은 어림하지 않고 ?로 비운다', { timeoutMs: 30_000 }, async ($, on) => {
   const { step } = await mainCost($, on, () => null, undefined, undefined, 'claude-zeta-1-0')
   expect(await step('t1')).toBe('?')
+})
+
+// 시험 도구는 화면 부품 얻기를 거절시킬 수 없어, 거절과 다시 청하기와 까닭 남기기는 훅이 쓰는 함수에 가짜 엔진을 넘겨 시험한다
+const RENDER_LOG = `${CFG}/subagent-system/records/agent-meter-render.log`
+const SITE = { surface: 'terminal', props: { hint: '⏵⏵ bypass permissions on' }, viewport: { columns: 162 } }
+const denied = () => {
+  throw new Error('surface table unavailable')
+}
+function fakeEngine(opts: { isKitInstalled?: boolean; isBlocked?: boolean } = {}) {
+  const files: Record<string, string> = {}
+  const debug: string[] = []
+  const blocked = () => Promise.reject(new Error('EACCES'))
+  const engine = {
+    env: { get: async (name: string) => (name === 'CLAUDE_CONFIG_DIR' ? CFG : undefined) },
+    session: { id: async () => SESSION_ID },
+    fs: {
+      exists: async (path: string) => (opts.isKitInstalled ?? true) && path === `${CFG}/subagent-system`,
+      read: async (path: string) => (opts.isBlocked ? blocked() : path in files ? files[path] : Promise.reject(new Error('ENOENT'))),
+      write: async (path: string, text: string) => {
+        if (opts.isBlocked) return blocked()
+        files[path] = text
+      },
+    },
+    ui: {
+      log: (text: string) => {
+        if (opts.isBlocked) throw new Error('blocked')
+        debug.push(text)
+      },
+    },
+  }
+  const logged = () => (files[RENDER_LOG] ?? '').split('\n').filter(Boolean).map(l => JSON.parse(l) as Record<string, unknown>)
+  return { engine: engine as never, logged, debug }
+}
+
+test('화면 부품 얻기가 한 번 거절돼도 세션 내내 표가 사라지지 않고 1분 뒤 다시 청해 그린다', { timeoutMs: 30_000 }, async () => {
+  const { engine } = fakeEngine()
+  const t0 = 1_000_000
+  let calls = 0
+  const table = () => {
+    calls += 1
+    return 'parts'
+  }
+  expect(resolveParts(engine, SITE, t0, denied)).toBeNull()
+  expect(resolveParts(engine, SITE, t0 + 59_999, table)).toBeNull()
+  expect(calls).toBe(0)
+  expect(resolveParts(engine, SITE, t0 + 60_000, table)).toBe('parts')
+  // 다시 얻은 뒤에는 간격 없이 바로 그린다
+  expect(resolveParts(engine, SITE, t0 + 60_001, table)).toBe('parts')
+})
+
+test('표를 못 그린 까닭은 시각, 오류, 힌트 줄, 화면 폭과 함께 기록 폴더 파일과 디버그 기록에 한 줄씩 남고, 같은 까닭은 10분 안에 다시 적지 않는다', { timeoutMs: 30_000 }, async () => {
+  const { engine, logged, debug } = fakeEngine()
+  const t0 = 2_000_000
+  const desktop = { ...SITE, surface: 'desktop' }
+  resolveParts(engine, desktop, t0, denied)
+  await noteRenderMiss(engine, 'draw', new TypeError('bad loop'), SITE, t0)
+  expect(logged()).toHaveLength(2)
+  expect(logged()[0]).toMatchObject({ kind: 'resolve', surface: 'desktop', columns: 162, hintLength: 24, hintHead: '⏵⏵ bypass permissions on', at: new Date(t0).toISOString(), sessionId: SESSION_ID })
+  expect(String(logged()[0]?.error)).toContain('surface table unavailable')
+  expect(logged()[1]).toMatchObject({ kind: 'draw', error: 'TypeError: bad loop' })
+  expect(debug.filter(l => l.includes('surface table unavailable'))).toHaveLength(1)
+
+  // 1분마다 다시 청해 또 거절돼도 10분이 차기 전에는 한 줄로 남는다
+  for (let m = 1; m < 10; m++) resolveParts(engine, desktop, t0 + m * 60_000, denied)
+  await noteRenderMiss(engine, 'draw', new TypeError('bad loop'), SITE, t0 + 10 * 60_000 - 1)
+  expect(logged()).toHaveLength(2)
+  await noteRenderMiss(engine, 'draw', new TypeError('bad loop'), SITE, t0 + 10 * 60_000)
+  expect(logged()).toHaveLength(3)
+})
+
+test('키트가 깔리지 않은 설정 폴더에는 기록 폴더를 만들지 않고 디버그 기록에만 남긴다', { timeoutMs: 30_000 }, async () => {
+  const { engine, logged, debug } = fakeEngine({ isKitInstalled: false })
+  await noteRenderMiss(engine, 'draw', new Error('no kit'), SITE, 3_000_000)
+  expect(debug.some(l => l.includes('no kit'))).toBe(true)
+  expect(logged()).toHaveLength(0)
+})
+
+test('기록 파일과 디버그 기록을 쓰지 못해도 표 그리기를 막지 않는다', { timeoutMs: 30_000 }, async () => {
+  const { engine } = fakeEngine({ isBlocked: true })
+  await noteRenderMiss(engine, 'draw', new Error('x'), SITE, 4_000_000)
+  expect(resolveParts(engine, { ...SITE, surface: 'mobile' }, 4_000_000, () => 'parts')).toBe('parts')
 })

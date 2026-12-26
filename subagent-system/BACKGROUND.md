@@ -14,8 +14,9 @@
 | Fable 5.2 | 「If your evals at `xhigh` or `max` effort still fall short on demanding reasoning or long-horizon agentic work, move to Claude Fable 5.2」 | 8 / 40 | 확인 못 함(5.1은 55.8%) | high / 확인 못 함(5.1은 high) |
 
 - Haiku 5.5는 「It pairs well with Opus 5.5 and Sonnet 5.5 as a subagent on coding work」이지만 「Sonnet 5.5 and Opus 5.5 remain better choices for complex agentic coding tasks」라고 합니다. Haiku는 프롬프트가 10만 토큰을 넘는 요청에 입력 0.5, 출력 2.5를 씁니다(`rates.json`의 `longPrompt`).
-- Terminal-Bench 4.0에서는 Sonnet이 Opus보다 높아서, 터미널 중심 코딩은 Sonnet으로 충분할 수 있습니다.
-- 네 모델 모두 low부터 max까지 지원합니다. 키트가 메인을 high로 두는 것은 공식 기본값(Claude Code에서 Opus 5.5 medium)보다 한 단계 높은 선택입니다.
+- Terminal-Bench 4.0에서는 Sonnet 5.5가 Opus 5.5보다 높았지만, 4.1에서는 Opus 5.6이 73.0%, Sonnet 5.6이 67.9%로 Opus가 높습니다(Opus 5.5는 69.2%, https://www.anthropic.com/claude-opus-5-6 , 2026-12-22 확인). 터미널 중심 코딩을 Sonnet으로 보내는 근거는 점수가 아니라 가격이 절반이라는 점입니다.
+- Opus 5.6과 Sonnet 5.6은 5.5와 요율이 같고 기본 effort는 API와 Claude Code 모두 medium입니다(2026-12-22 확인). 같은 effort라도 생각하는 양이 5.5와 달라 공식 안내는 단계를 다시 견줘 보라고 합니다. 위 표와 아래 effort 측정은 5.5에서 잰 값이라 5.6에는 어림으로만 씁니다.
+- 네 모델 모두 low부터 max까지 지원합니다. 키트가 메인을 high로 두는 것은 공식 기본값(Claude Code에서 Opus 5.6 medium)보다 한 단계 높은 선택입니다.
 - xhigh의 공식 용도는 「Long-running agentic and coding tasks (over 30 minutes)」입니다. 키트는 xhigh가 high보다 1.4점 높고 비용이 2.5배라, 긴 일을 Sonnet high로 보냅니다.
 
 출처는 다음과 같습니다.
@@ -23,6 +24,7 @@
 - Sonnet 5.5 https://www.anthropic.com/claude-sonnet-5-5, https://platform.claude.com/docs/en/about-claude/models/choosing-a-model
 - Opus 5.5 https://www.anthropic.com/claude-sonnet-5-5 (권장 용도. Opus 5.5 페이지에는 권장 용도 문장이 없고, Sonnet 5.5 페이지가 「Where Opus 5.5 is built for complex work requiring careful judgment」로 Opus 5.5를 설명합니다), https://www.anthropic.com/claude-opus-5-5(Terminal-Bench)
 - Fable 5.2 https://platform.claude.com/docs/en/about-claude/models/choosing-a-model (2026-11-11 확인. 같은 페이지의 「On Claude Fable 5.2, … start with the default (`high`)」가 API 기본 effort의 근거이고, Claude Code 기본 effort와 Terminal-Bench 수치는 찾지 못했습니다)
+- Opus 5.6 https://claude.dev/blog/getting-the-most-out-of-opus-5-6/, https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6
 - 요율 https://platform.claude.com/docs/en/about-claude/pricing
 - 기본 effort https://platform.claude.com/docs/en/build-with-claude/effort (API), https://code.claude.com/docs/en/model-config (Claude Code. 「`high` on every model that supports effort, except that Opus 5.5, Sonnet 5.5, and Haiku 5.5 default to `medium`」라서 Fable 5.1은 high였습니다. 2026-11-11에는 이 문장을 원문으로 다시 확인하지 못했습니다)
 
@@ -48,7 +50,7 @@
 - 테스트, 로그, 출처로 잘못이 드러나는 일을 낮게 보내는 근거는 Opus 5.5에서 잰 공식 측정입니다. 모두 low로 돌리고 실패만 high로 다시 돌렸더니 통과율은 조금 높았고 비용은 약 58%였습니다(https://platform.claude.com/docs/en/about-claude/models/optimizing-for-cost-and-intelligence). 대신 실패한 일은 두 번 돌아 그만큼 늦게 끝납니다. 실패를 알아챌 신호가 있어야 통하는 방식이라고 문서에 적혀 있어, 신호가 없는 일은 high로 보냅니다.
 - 오래 걸리는 일을 low에 두지 않는 것은 low가 긴 일에서 일찍 멈추거나 되묻는 일이 늘기 때문입니다. low에서는 검색이나 고친 뒤 확인을 건너뛰기 쉬워(Haiku 공식 안내), low 정의 본문에는 확인하고 끝내라는 문단이 있습니다.
 - xhigh는 Opus 5.5 코딩 측정에서 high보다 1.4점 높고 비용은 2.5배였습니다. 그래서 high로 안 풀린다는 기록이 쌓여 표의 xhigh 칸에 든 일과 다시 보내는 일에만 쓰고, max는 쓰지 않습니다.
-- Opus xhigh로도 안 풀리면 마지막으로 Fable에 보냅니다. 요율표에서 가장 비싸고 요금제에 따라 사용 크레딧(추가 요금)으로 청구될 수 있어(model-config 의 「Fable and usage credits」) 올리기 전에 사용자에게 묻습니다.
+- Opus xhigh로도 안 풀리면 마지막으로 Fable에 보냅니다(규칙은 `SUBAGENT_GUIDE.md`가 정본). 요율표에서 가장 비싸고 요금제에 따라 사용 크레딧(추가 요금)으로 청구될 수 있어(model-config 의 「Fable and usage credits」) 올리기 전에 사용자에게 묻습니다.
 - Fable로 보낸 호출이 다른 모델로 돌 수 있는 경로는 다섯입니다. 어느 쪽이든 호출은 실패하지 않아 다른 모델의 결과를 Fable 결과로 보고할 수 있습니다.
   - 조직의 `availableModels`가 Fable을 막으면 다른 모델로 돕니다(https://code.claude.com/docs/en/model-config 의 「Restrict model selection」).
   - `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`가 켜져 있으면 호출에서 모델을 넘길 수 없습니다(https://code.claude.com/docs/en/sub-agents 의 「Run every subagent on one model」).
@@ -66,8 +68,7 @@
 - 이름에 누락 점검, 영향 범위, 검수가 든 일입니다. 이 둘은 놓쳐도 신호가 없어, 싼 정의로 내려도 실패가 기록되지 않습니다.
 - 회고가 쓰는 네 일(회고 정정 분류, 자동 회고, 작업 기록 병목 분석, 문서 내용 검토)과 데이터 직군 표의 수치 검증입니다. 회고가 칸을 올리면 `RETRO.md`가 올라간 칸의 정의를 따릅니다. 수치 검증은 다른 경로로 다시 계산해 대조하는 일이라 틀려도 드러나지 않습니다.
 
-표시는 짝 시험 모음으로 회고가 뗍니다(`SUBAGENT_SITUATIONS.md`와 `RETRO.md`).
-떼면 다른 칸처럼 내려 볼 수 있습니다. 스크립트는 `haiku-low` 칸도 아래 칸이 없어 후보에서 뺍니다. 표의 Haiku high 칸과 Opus low 칸은 처음에 비어 있고, Sonnet low 칸의 일이 내려 보기 후보가 되면 `haiku-high`로, Opus medium 칸의 일이 후보가 되면 `opus-low`로 내려 보는 시험을 해서 옮길 일이 정해지면 채웁니다(후보 조건은 `RETRO.md`의 「정정과 후보 판정」).
+이 칸은 짝 시험 모음으로 회고가 한 칸씩 내리고, 내린 뒤에도 표시를 남겨 다음 내림도 짝 시험으로만 합니다(`SUBAGENT_SITUATIONS.md`와 `RETRO.md`). 스크립트는 `haiku-low` 칸도 아래 칸이 없어 후보에서 뺍니다. 표의 Haiku high 칸과 Opus low 칸은 처음에 비어 있고, Sonnet low 칸의 일이 내려 보기 후보가 되면 `haiku-high`로, Opus medium 칸의 일이 후보가 되면 `opus-low`로 내려 보는 시험을 해서 옮길 일이 정해지면 채웁니다(후보 조건은 `RETRO.md`의 「정정과 후보 판정」).
 
 ## 내려 보기와 최저선의 설계
 
@@ -110,10 +111,10 @@
 
 ## 메인 세션 설정
 
-- 메인 모델을 Opus 5.5 high로 권하는 것은 메인이 정의를 잘못 고르거나 근거 없는 결과를 받아들여도 알려 줄 신호가 없어서입니다. xhigh는 위 측정 때문에 권하지 않습니다. 설정은 `/model claude-opus-5-5`와 `/effort high`입니다. Anthropic API가 아니면 `/model` 화면에서 Opus 5.5를 고릅니다.
-- autocompact(문맥이 차면 대화를 요약해 줄이는 기능)를 400k에서 600k 사이로 정하기를 권하는 것은 Opus 5.5의 문맥 창이 100만 토큰이라 40~60%이기 때문입니다. 요청마다 대화 전체를 캐시에서 다시 읽고 캐시가 만료되면 대화 전체를 다시 쓰므로, 문맥이 길수록 요청당 비용과 만료 때 비용이 커집니다. 1M 문맥을 쓰고 정하지 않으면 약 967K에서 압축됩니다. `CLAUDE_CODE_DISABLE_1M_CONTEXT`로 1M 문맥을 끄면 Claude Code가 압축 창을 200K로 묶어 400k를 정해도 효과가 없어서, 그때는 autocompact를 권장값 판정에서 뺍니다.
-- 프로젝트 설정에 최상위 `model` 키가 있거나 `ANTHROPIC_MODEL`이 있으면 `/model claude-opus-5-5`는 그 세션에만 쓰이고 다음 실행에서는 그 값으로 돌아갑니다(https://code.claude.com/docs/en/model-config 의 「A new session starts on a different model than you picked」). 그래도 모델은 effort와 달리 판정을 바꾸지 않고 명령도 그대로 권하며, 그 파일, 키, 값과 「이 세션에만 쓰인다」는 한 줄만 덧붙입니다. 이 세션을 Opus 5.5로 돌리는 데는 명령이 맞고, 그 한 줄이 다음 실행에서 되돌아가는 까닭을 알려 주기 때문입니다.
-- 설정은 Claude Code에서 `/autocompact 400k`처럼 칩니다. 값은 현재 모델의 사용자 설정(`modelSettings`)에 저장됩니다(v2.1.288 이상. 그 전에는 모든 모델에 하나로 최상위 `autoCompactWindow`에 저장했습니다. 출처 https://code.claude.com/docs/en/model-config ). `~/.claude/settings.json`에 직접 적으려면 `"modelSettings": { "claude-opus-5-5": { "autoCompactWindow": 400000 } }`처럼 숫자로 적습니다(v2.1.288 이상).
+- 메인 모델을 Opus 5.6 high로 권하는 것은 메인이 정의를 잘못 고르거나 근거 없는 결과를 받아들여도 알려 줄 신호가 없어서입니다. xhigh는 위 측정 때문에 권하지 않습니다. 설정은 `/model claude-opus-5-6`과 `/effort high`입니다. Anthropic API가 아니면 `/model` 화면에서 Opus 5.6을 고릅니다.
+- autocompact(문맥이 차면 대화를 요약해 줄이는 기능)를 400k에서 600k 사이로 정하기를 권하는 것은 Opus 5.6의 문맥 창이 100만 토큰이라 40~60%이기 때문입니다. 요청마다 대화 전체를 캐시에서 다시 읽고 캐시가 만료되면 대화 전체를 다시 쓰므로, 문맥이 길수록 요청당 비용과 만료 때 비용이 커집니다. 1M 문맥을 쓰고 정하지 않으면(`auto`) 400K 안팎에서 압축되고 경우에 따라 더 늦어집니다(2026-12-22 확인, model-config 의 「Compaction near 400K on a 1M model」). `CLAUDE_CODE_DISABLE_1M_CONTEXT`로 1M 문맥을 끄면 Claude Code가 압축 창을 200K로 묶어 400k를 정해도 효과가 없어서, 그때는 autocompact를 권장값 판정에서 뺍니다.
+- 프로젝트 설정에 최상위 `model` 키가 있거나 `ANTHROPIC_MODEL`이 있으면 `/model claude-opus-5-6`은 그 세션에만 쓰이고 다음 실행에서는 그 값으로 돌아갑니다(https://code.claude.com/docs/en/model-config 의 「A new session starts on a different model than you picked」). 그래도 모델은 effort와 달리 판정을 바꾸지 않고 명령도 그대로 권하며, 그 파일, 키, 값과 「이 세션에만 쓰인다」는 한 줄만 덧붙입니다. 이 세션을 Opus 5.6으로 돌리는 데는 명령이 맞고, 그 한 줄이 다음 실행에서 되돌아가는 까닭을 알려 주기 때문입니다.
+- 설정은 Claude Code에서 `/autocompact 400k`처럼 칩니다. 값은 현재 모델의 사용자 설정(`modelSettings`)에 저장됩니다(v2.1.288 이상. 그 전에는 모든 모델에 하나로 최상위 `autoCompactWindow`에 저장했습니다. 출처 https://code.claude.com/docs/en/model-config ). `~/.claude/settings.json`에 직접 적으려면 `"modelSettings": { "claude-opus-5-6": { "autoCompactWindow": 400000 } }`처럼 숫자로 적습니다(v2.1.288 이상).
 - 프로젝트 `.claude/settings.json`이나 `.claude/settings.local.json`에 effort나 autocompact를 정하는 키가 있으면 그 항목은 판정하지 않고 명령도 권하지 않습니다. 프로젝트 설정이 사용자 설정보다 먼저 적용되므로(https://code.claude.com/docs/en/settings 의 「Settings precedence」) `/effort`와 `/autocompact`로 저장한 값이 가려져, 명령을 권해도 바뀌지 않고 업데이트 때마다 같은 권고가 나올 수 있습니다. 키 종류(`modelSettings`, 최상위 키)와 파일에 따라 어느 값이 이기는지가 갈리고 autocompact의 파일 사이 순서는 확인하지 못해, 값을 읽어 판정하는 대신 키가 있으면 판정하지 않기로 했습니다. `env`의 변수는 APPLY_GUIDE의 「전제 확인」에서 하는 환경변수 찾기가 먼저 처리합니다.
 - 환경변수 `CLAUDE_CODE_EFFORT_LEVEL`은 쓰지 않습니다. 정의의 effort보다 먼저라 모든 서브에이전트가 같은 effort로 돕니다. `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`도 같은 까닭으로 쓰지 않습니다. `CLAUDE_CODE_AUTO_COMPACT_WINDOW`는 토큰 수 정수만 받고 `/autocompact`와 설정값보다 먼저 적용돼 `/autocompact`로 바꿀 수 없어서 쓰지 않습니다.
 - effort 상한 `maxEffortLevel`은 `/effort`, `CLAUDE_CODE_EFFORT_LEVEL`, 정의의 effort에 모두 걸립니다(https://code.claude.com/docs/en/settings-reference 의 `maxEffortLevel`). 지금 값이 상한보다 높으면 상한으로 돌아서 상한을 지금 값으로 봅니다(상한 high에 저장값 xhigh면 high로 도니 권장값입니다). 상한이 high보다 낮으면 `/effort high`를 권해도 상한으로 돌아 바뀌지 않으므로, 그 항목은 판정하지 않고 명령도 권하지 않고 파일, 키, 값만 알립니다. 어느 설정 파일에 있든 걸리고 여러 곳이면 가장 낮은 값이 쓰여, 프로젝트 설정 키처럼 읽는 순서를 따지지 않고 값만 봅니다.

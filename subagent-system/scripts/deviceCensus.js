@@ -2,7 +2,7 @@
  * 일하는 방식 장치(훅, 훅 안의 판정, 커밋 훅, 스킬, 정의, 부품) 전체의 쓰임 셈. work-metrics.js devices가 부른다.
  * 무엇을: 장치 목록을 등록(settings.json, 깐 상태 기록의 커밋 훅)과 파일(설정 폴더, 키트 원본)에서 뽑고, 장치마다
  *   막음(기록), 막음(대화 기록), 헛막음 후보, 막힌 뒤 다른 입력으로 낸 수, 알림, 승인 창, 고친 횟수, 마지막 쓰인 날을 센다.
- * 왜: 장치는 지적마다 하나씩 늘어나는데, 쓰임과 헛막음을 장치 전체로 한 번에 보는 셈이 없어 걷을 후보를 손으로 모았다(11-10 대표 「걷을후보 정리해보자」).
+ * 왜: 장치는 지적마다 하나씩 늘어나는데, 쓰임과 헛막음을 장치 전체로 한 번에 보는 셈이 없어 걷을 후보를 손으로 모았다.
  *   목록을 등록과 파일에서 뽑아 장치가 늘거나 줄어도 이 파일을 고치지 않게 한다.
  * 전제:
  *  - 판정 이름은 훅 원본에서 뽑는다: named(…, ['이름']) 글자, `접두 ${…}` 꼴의 접두(멈춤 검사, 지시문 점검), 이름을 사유 머리(「이름: 」)에서 따는 훅의 머리 글자.
@@ -17,6 +17,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import readline from 'node:readline';
 import { spawnSync } from 'node:child_process';
+import { baseModel, projectAliases, projectRenames } from './claudeProjectPaths.js';
+import { isHumanTurn, textOf, unqueue } from './subagentRetroHelpers.js';
 
 const HANGUL = /[가-힣]/;
 // 정의 이름. 기록은 이름을 40자에서 잘라 「opus-mediu」, 「sonnet」처럼 끝이 잘린 꼴도 있다.
@@ -48,8 +50,11 @@ export function fragmentsOf(source) {
 //   problems: 접두 꼴 훅이 problems.push로 쌓는 문제 글의 머리(이름 꼴과 같게 [.:(] 앞 40자)
 export function verdictNames(source, { called = false } = {}) {
   const src = String(source ?? '');
-  const prefix = (/named\([\s\S]{0,1500}?(?:=>\s*|\[\s*)`([가-힣][^`$\\]*?)\s*\$\{/.exec(src) || [])[1];
+  // 접두 꼴은 named 안의 `접두 ${…}`이거나, 이름 함수가 `… || \`접두 ${…}\``로 돌려주는 꼴이다(고정 이름 뒤에 접두 꼴을 두는 지시문 점검).
+  const prefix = (/named\([\s\S]{0,1500}?(?:=>\s*|\[\s*)`([가-힣][^`$\\]*?)\s*\$\{/.exec(src) || /\|\|\s*`([가-힣][^`$\\]*?)\s*\$\{/.exec(src) || [])[1];
   const literals = new Set();
+  // `const VERDICT_NAMES = ['이름', …]`은 훅이 고정 이름으로 정한 판정이다(사유 글에서 이름을 따지 않는 판정: 지시문 시험 표시 등).
+  for (const list of src.matchAll(/const VERDICT_NAMES = \[([^\]]*)\]/g)) for (const m of list[1].matchAll(/'([^'\n]+)'/g)) literals.add(m[1].trim());
   for (const m of src.matchAll(/(?:\}|named\(\w+),\s*\[\s*[`']([^`'$\\\n]{2,24}?)(?:\\t[^`'\n]*)?[`']\s*\]\s*\)/g)) literals.add(m[1].trim());
   const heads = new Set();
   if (called || (/\.split\(':'\)\[0\]/.test(src) && /named\(/.test(src))) {
@@ -64,6 +69,18 @@ export function verdictNames(source, { called = false } = {}) {
   }
   return { prefix: prefix ? `${prefix.trim()} ` : '', literals: [...literals], heads: [...heads], problems: [...problems] };
 }
+
+// 세는 동안 지워진 대화 기록은 빈 기록으로 읽는다. 스트림이 열다 실패하면 잡히지 않는 오류로 셈 전체가 죽는다.
+const linesOf = (file) => {
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+  } catch (e) {
+    if (e.code === 'ENOENT') return [];
+    throw e;
+  }
+  return readline.createInterface({ input: fs.createReadStream(file, { fd, encoding: 'utf8' }), crlfDelay: Infinity });
+};
 
 const readText = (f) => {
   try {
@@ -83,6 +100,16 @@ const expand = (p, configDir) => p.replace(/^\$HOME\/\.claude|^~\/\.claude/, con
 
 // settings.json의 훅 등록을 장치로 묶는다. 이름표(# kit:<묶음>/<이름>)가 있으면 그 이름, 없으면 설정 폴더 안 스크립트 파일 이름.
 // 설정 폴더 밖 스크립트(다른 도구가 단 훅)는 장치가 아니라 outside 수로만 센다.
+// 명령 하나가 설정 폴더 밖 도구의 훅인가(장치 목록과 훅 수 셈이 같은 기준을 쓴다). 이름표나 설정 폴더 안 스크립트가 없으면 바깥이다.
+export function parseHookCommand(cmd, configDir) {
+  const label = /\s#\s*kit:([a-z][a-z0-9-]*)\/([a-z][a-z0-9-]*)\s*$/.exec(cmd);
+  const body = cmd.replace(/\s#.*$/, '');
+  const scripts = [...body.matchAll(/"?((?:\$HOME|~)?[^"\s]*\.(?:js|cjs|mjs|py|sh))"?/g)].map((m) => m[1]).filter((s) => !/kit-hook\.cjs$/.test(s));
+  const script = scripts.at(-1) ? expand(scripts.at(-1), configDir) : '';
+  const outside = !label && !(script && (script.startsWith(configDir) || cmd.includes('.claude/')));
+  return { label, script, outside };
+}
+
 export function settingsHooks(settings, configDir) {
   const byName = new Map();
   let outside = 0;
@@ -90,11 +117,8 @@ export function settingsHooks(settings, configDir) {
     for (const g of Array.isArray(groups) ? groups : []) {
       for (const h of Array.isArray(g?.hooks) ? g.hooks : []) {
         const cmd = typeof h?.command === 'string' ? h.command : '';
-        const label = /\s#\s*kit:([a-z][a-z0-9-]*)\/([a-z][a-z0-9-]*)\s*$/.exec(cmd);
-        const body = cmd.replace(/\s#.*$/, '');
-        const scripts = [...body.matchAll(/"?((?:\$HOME|~)?[^"\s]*\.(?:js|cjs|mjs|py|sh))"?/g)].map((m) => m[1]).filter((s) => !/kit-hook\.cjs$/.test(s));
-        const script = scripts.at(-1) ? expand(scripts.at(-1), configDir) : '';
-        if (!label && !(script && (script.startsWith(configDir) || cmd.includes('.claude/')))) {
+        const { label, script, outside: isOut } = parseHookCommand(cmd, configDir);
+        if (isOut) {
           outside++;
           continue;
         }
@@ -193,8 +217,11 @@ export function inventory({ configDir, kitDir, settings, lock }) {
   // 훅마다 판정 이름과 글자 조각
   for (const d of devices) {
     if (d.kind !== '훅' && d.kind !== '커밋 훅') continue;
-    const src = readText(d.file);
-    // 다른 훅이 불러 사유 머리를 이름으로 쓰는 훅(answer-check가 부르는 decision-check)은 머리 글자를 판정 이름으로 본다.
+    // 다른 묶음이 얹은 검사(<훅 이름>.d/*.cjs)의 판정은 이 훅의 막음으로 기록된다.
+    const addOnDir = d.file.replace(/\.c?js$/, '.d');
+    const addOns = d.kind === '훅' && fs.existsSync(addOnDir) ? fs.readdirSync(addOnDir).filter((n) => n.endsWith('.cjs')).map((n) => path.join(addOnDir, n)) : [];
+    const src = [d.file, ...addOns].map(readText).join('\n');
+    // 다른 훅이 불러 사유 머리를 이름으로 쓰는 훅은 머리 글자를 판정 이름으로 본다.
     d.names = verdictNames(src, { called: !!d.callers?.length });
     d.fragments = fragmentsOf(src);
     // 막는 글을 다른 스크립트가 내는 커밋 훅(kit-drift가 부르는 kit-setup.js check-staged)은 그 스크립트의 「커밋」이 든 조각을 함께 쓴다.
@@ -207,6 +234,63 @@ export function inventory({ configDir, kitDir, settings, lock }) {
     }
   }
   return { devices, outside, anomalies };
+}
+
+// 한 프로젝트에 깐 장치(그 프로젝트 .claude의 훅 등록, 스킬, 정의)를 설정 폴더 장치와 같은 꼴로 돌려 tally가 그대로 센다.
+// 왜: 프로젝트 점검이 그 프로젝트에 따로 깐 장치가 도는지 보게 한다(system-check 스킬). 전제: 프로젝트 훅은 settings.json과 settings.local.json에 등록하고, 명령의 스크립트는 $CLAUDE_PROJECT_DIR, ~, 절대 경로나 프로젝트 기준 상대 경로로 적는다.
+export function projectInventory(projectDir, home = process.env.HOME ?? '') {
+  const dir = path.join(projectDir, '.claude');
+  const devices = [];
+  const anomalies = [];
+  const byName = new Map();
+  for (const f of ['settings.json', 'settings.local.json']) {
+    const bundle = f === 'settings.json' ? '프로젝트' : '프로젝트 로컬';
+    for (const [event, groups] of Object.entries(readJson(path.join(dir, f))?.hooks ?? {})) {
+      for (const g of Array.isArray(groups) ? groups : []) {
+        for (const h of Array.isArray(g?.hooks) ? g.hooks : []) {
+          const cmd = typeof h?.command === 'string' ? h.command.trim() : '';
+          if (!cmd) continue;
+          const body = cmd.replace(/\s#.*$/, '').replace(/"/g, '');
+          const raw = [...body.matchAll(/((?:\$\{?CLAUDE_PROJECT_DIR\}?|\$HOME|~)?\S*\.(?:js|cjs|mjs|py|sh))/g)].map((m) => m[1]).at(-1);
+          let file = '';
+          if (raw) {
+            file = raw.replace(/^\$\{?CLAUDE_PROJECT_DIR\}?/, projectDir).replace(/^(?:\$HOME|~)(?=\/)/, home);
+            if (!path.isAbsolute(file)) file = path.resolve(projectDir, file);
+          }
+          // 스크립트 파일이 없는 한 줄 명령은 이벤트와 첫 낱말로 이름을 짓는다.
+          const name = file ? path.basename(file).replace(/\.[^.]+$/, '') : `${event}:${body.split(/\s+/)[0]}`;
+          const e = byName.get(name) ?? byName.set(name, { kind: '훅', name, bundle, file, events: [] }).get(name);
+          e.events.push({ event, matcher: typeof g?.matcher === 'string' ? g.matcher : '' });
+        }
+      }
+    }
+  }
+  for (const d of byName.values()) {
+    if (d.file && !fs.existsSync(d.file)) anomalies.push(`${d.name}: 등록됐는데 스크립트 파일 없음(${d.file})`);
+    const src = d.file ? readText(d.file) : '';
+    d.names = verdictNames(src);
+    d.fragments = fragmentsOf(src);
+    // 확인 창을 띄우는 프로젝트 훅의 승인 창은 훅 이름이 아니라 claude-code로만 기록돼 이 훅에 붙일 수 없다.
+    d.askUnmeasured = /['"]?(?:decision|permissionDecision)['"]?\s*:\s*['"]ask['"]/.test(src);
+    devices.push(d);
+  }
+  const skillDir = path.join(dir, 'skills');
+  for (const n of fs.existsSync(skillDir) ? fs.readdirSync(skillDir).filter((x) => fs.existsSync(path.join(skillDir, x, 'SKILL.md'))) : []) {
+    devices.push({ kind: '스킬', name: n, bundle: '프로젝트', file: path.join(skillDir, n, 'SKILL.md'), events: [] });
+  }
+  const agentDir = path.join(dir, 'agents');
+  for (const n of fs.existsSync(agentDir) ? fs.readdirSync(agentDir).filter((x) => x.endsWith('.md')) : []) {
+    devices.push({ kind: '정의', name: n.replace(/\.md$/, ''), bundle: '프로젝트', file: path.join(agentDir, n), events: [] });
+  }
+  return { devices, outside: 0, anomalies };
+}
+
+// 한 프로젝트의 대화 기록 폴더들(본 폴더와 그 워크트리 세션). Claude Code는 폴더 경로의 영숫자 밖 글자를 「-」로 바꿔 이름을 짓는다.
+// 이름이 바뀐 프로젝트는 옛 이름의 폴더도 함께 돌려준다(claudeProjectPaths.js projectRenames).
+export function projectTranscriptDirs(projectsRoot, projectDir, renames = projectRenames()) {
+  const names = projectAliases(path.resolve(projectDir), renames);
+  const encs = (names.length ? names : [path.resolve(projectDir)]).map((p) => path.resolve(p).replace(/[^A-Za-z0-9]/g, '-'));
+  return (fs.existsSync(projectsRoot) ? fs.readdirSync(projectsRoot) : []).filter((n) => encs.some((enc) => n === enc || n.startsWith(`${enc}--claude-worktrees-`))).map((n) => path.join(projectsRoot, n));
 }
 
 // 기록의 판정 이름을 (장치, 판정 열쇠)로 짝짓는다. tool은 기록의 도구 열(Stop이면 이벤트 이름)이다. 못 지으면 null.
@@ -252,14 +336,14 @@ export function ownerOf(devices, reason, tool) {
   return tie ? null : best;
 }
 
-// 사유 글의 주인과 판정. 한 사유에 여러 훅의 판정이 실린다(answer-check가 부르는 decision-check처럼).
+// 사유 글의 주인과 판정. 한 사유에 여러 훅의 판정이 실린다(한 훅이 다른 훅을 부를 때).
 // 머리 이름(「이름: 」)이나 접두를 가진 장치의 이름이 글에 있으면 그 장치들의 판정으로 받고, 없으면 원본 조각으로 주인 하나를 고른다.
 export function attribute(candidates, reason, tool) {
   const found = [];
   for (const d of candidates) {
     if (tool && !catches(d, tool)) continue;
     if (!d.names?.heads?.length) continue;
-    const v = verdictsIn(d, reason).filter((x) => x.key);
+    const v = verdictsIn(d, reason, { strict: true }).filter((x) => x.key);
     if (v.length) found.push({ owner: d, verdicts: v });
   }
   if (found.length) {
@@ -268,11 +352,15 @@ export function attribute(candidates, reason, tool) {
     return found.filter((f) => !seen.has(f.owner.file) && seen.add(f.owner.file));
   }
   const owner = ownerOf(candidates, reason, tool);
-  return [{ owner, verdicts: owner ? verdictsIn(owner, reason) : [] }];
+  if (owner) return [{ owner, verdicts: verdictsIn(owner, reason) }];
+  // 글자 조각으로도 주인이 안 갈리면 고정 이름 하나뿐인 훅이 받는다(그 판정의 글은 다른 스크립트가 지어 훅 원본에 조각이 없다).
+  const single = candidates.filter((d) => (!tool || catches(d, tool)) && d.names?.heads?.length && d.names.literals?.length === 1);
+  return single.length === 1 ? [{ owner: single[0], verdicts: verdictsIn(single[0], reason) }] : [{ owner: null, verdicts: [] }];
 }
 
 // 사유 글 하나를 판정 열쇠 목록으로 가른다(한 사유에 여러 판정이 실린다).
-export function verdictsIn(device, reason) {
+// strict면 이름이 사유 글에 실제로 보일 때만 판정을 돌려준다. 고정 이름 하나뿐인 훅이 글을 보지 않고 아무 막음이나 제 것으로 받지 않게 한다.
+export function verdictsIn(device, reason, { strict = false } = {}) {
   const text = String(reason ?? '');
   const { prefix, heads, literals, problems } = device.names ?? { heads: [], literals: [], problems: [] };
   if (heads.length) {
@@ -284,6 +372,7 @@ export function verdictsIn(device, reason) {
     if (lines.length) return lines.map((l) => ({ key: nameKey(l), label: nameLabel(l) }));
     if (problems.length) return [];
   }
+  if (strict) return [];
   if (literals.length === 1) return [{ key: nameKey(literals[0]), label: literals[0] }];
   return [{ key: null, label: null }];
 }
@@ -297,7 +386,7 @@ export async function scanTranscript(file, since) {
   const results = new Map();
   const stops = [];
   const commits = new Set();
-  const rl = readline.createInterface({ input: fs.createReadStream(file, { encoding: 'utf8' }), crlfDelay: Infinity });
+  const rl = linesOf(file);
   for await (const line of rl) {
     const hasUse = line.includes('"tool_use"');
     const hasRes = line.includes('"tool_result"');
@@ -397,7 +486,13 @@ export function blockEvents(devices, scans, seen = new Set()) {
 export function candidateFiles(root, since) {
   const r = spawnSync('rg', ['-l', '--no-messages', '--glob', '*.jsonl', '-e', 'hook error', '-e', 'Stop hook feedback', '-e', '"is_error":true', root], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   const walk = (dir, out = []) => {
-    for (const e of fs.existsSync(dir) ? fs.readdirSync(dir, { withFileTypes: true }) : []) {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (e) {
+      if (e.code !== 'ENOENT') throw e;
+    }
+    for (const e of entries) {
       const p = path.join(dir, e.name);
       if (e.isDirectory()) walk(p, out);
       else if (e.name.endsWith('.jsonl')) out.push(p);
@@ -464,14 +559,18 @@ export const RECORD_OF = { 'usage-autolog': 'subagent-usage.tsv', 'subagent-usag
 // 되돌릴 수 없는 일을 막는 장치(안전장치 묶음, 그 묶음만 쓰는 부품, 승인 창 기록). 걷거나 느슨하게 하는 것은 사용자 몫이라 실마리에 표시만 한다(RETRO 「막는 장치 효과 보기」).
 export const isGate = (d) => d.bundle === 'safety' || d.name === 'ask-log' || (d.kind === '부품' && Array.isArray(d.callers) && d.callers.length > 0 && d.callers.every((c) => ['rm-guard', 'git-discard-guard', 'supabase-sql-guard'].includes(c)));
 
+// 승인 창 기록 파일에는 승인 창이 뜬 줄과 훅이 거절만 한 줄이 함께 적힌다. 거절 줄의 훅 이름: 꼬리표 :deny, :trash, :dollar, 그리고 거절만 내는 wait-loop-guard.
+export const isDenyRecord = (hook) => /:(?:deny|trash|dollar)$/.test(String(hook ?? '')) || String(hook ?? '') === 'wait-loop-guard';
+
 // 장치마다 셈을 모은다. usage는 스킬과 정의의 쓰임(이름 → { calls, reads, last })이다.
-export function tally({ devices, recordsDir, configDir, since, events, fixRows, usage = new Map(), commits = new Map() }) {
+export function tally({ devices, recordsDir, configDir, since, events, fixRows, usage = new Map(), commits = new Map(), modelAt = null }) {
+  let noModel = 0;
   const rows = new Map();
   const unmatched = new Map();
   const listed = new Set();
   const row = (d, key, label) => {
     const k = `${d.kind}\t${d.name}\t${key ?? ''}`;
-    if (!rows.has(k)) rows.set(k, { device: d, key, label, gone: false, notes: 0, sessions: new Map(), blocksRec: 0, blocksTx: 0, fpStop: 0, resendPass: 0, otherInput: 0, noAfter: 0, runs: 0, chars: 0, asks: 0, records: null, slow: 0, fixes: 0, commits: 0, last: 0 });
+    if (!rows.has(k)) rows.set(k, { device: d, key, label, gone: false, notes: 0, sessions: new Map(), byModel: {}, first: 0, blocksRec: 0, blocksTx: 0, fpStop: 0, resendPass: 0, otherInput: 0, noAfter: 0, alertsRec: 0, logRec: 0, runs: 0, chars: 0, asks: 0, records: null, slow: 0, fixes: 0, commits: 0, last: 0 });
     return rows.get(k);
   };
   const touch = (r, ts) => {
@@ -508,7 +607,23 @@ export function tally({ devices, recordsDir, configDir, since, events, fixRows, 
     const r = resolve(c[2], c[3] || 'Stop', ts);
     if (!r) continue;
     r.blocksRec++;
+    if (!r.first || ts < r.first) r.first = ts;
+    if (modelAt) {
+      const m = modelAt(c[1], ts);
+      if (m) r.byModel[m] = (r.byModel[m] ?? 0) + 1;
+      else noModel++;
+    }
     r.sessions.set(c[1], (r.sessions.get(c[1]) ?? 0) + 1);
+    touch(r, ts);
+  }
+  // 알림(alert)이나 셈만(log)으로 내려간 판정. 열: 시각, 세션, 판정, 갈래, 도구, 입력 요지. 막지 않았으므로 막음이나 헛막음에 섞지 않고 따로 센다.
+  const alertsFile = path.join(recordsDir, 'hook-alerts.tsv');
+  for (const c of tsvRows(alertsFile, since)) {
+    const ts = Date.parse(c[0]);
+    const r = resolve(c[2], c[4] || 'Stop', ts);
+    if (!r) continue;
+    if (c[3] === 'alert') r.alertsRec++;
+    else r.logRec++;
     touch(r, ts);
   }
   for (const c of tsvRows(path.join(recordsDir, 'hook-false-positive.tsv'), since)) {
@@ -566,6 +681,8 @@ export function tally({ devices, recordsDir, configDir, since, events, fixRows, 
     }
     const ts = Date.parse(j.ts ?? '');
     if (!(ts >= since)) continue;
+    // 거절 기록(rm-guard:deny, :trash, :dollar, wait-loop-guard)은 훅이 승인 창 없이 거절한 줄이라 승인 창으로 세지 않는다.
+    if (isDenyRecord(j.hook)) continue;
     const d = byName(String(j.hook ?? '').split(':')[0]);
     if (d) {
       const r = row(d, null, null);
@@ -609,14 +726,130 @@ export function tally({ devices, recordsDir, configDir, since, events, fixRows, 
   const out = [...rows.values()];
   for (const r of out.filter((x) => x.key !== null)) {
     const top = rows.get(`${r.device.kind}\t${r.device.name}\t`);
-    for (const k of ['blocksRec', 'blocksTx', 'fpStop', 'resendPass', 'otherInput', 'noAfter']) top[k] += r[k];
+    for (const k of ['blocksRec', 'blocksTx', 'fpStop', 'resendPass', 'otherInput', 'noAfter', 'alertsRec', 'logRec']) top[k] += r[k];
     for (const [sid, n] of r.sessions) top.sessions.set(sid, (top.sessions.get(sid) ?? 0) + n);
+    for (const [m, n] of Object.entries(r.byModel)) top.byModel[m] = (top.byModel[m] ?? 0) + n;
+    if (r.first && (!top.first || r.first < top.first)) top.first = r.first;
     top.last = Math.max(top.last, r.last);
   }
   // 한 세션 최대(막음 기록): 큰 일 하나에 몰린 막음은 기간 합으로 판정하지 않으려고 함께 본다(RETRO 「막는 장치 효과 보기」).
   for (const r of out) r.sessionMax = Math.max(0, ...r.sessions.values());
   for (const r of out) r.hint = hintOf(r);
-  return { rows: out, unmatched: [...unmatched].map(([name, v]) => ({ name, ...v })).sort((a, b) => b.n - a.n), recordsFrom: { blocks: firstAt(blocksFile), output: firstAt(path.join(recordsDir, 'hook-output.tsv')) } };
+  return { rows: out, noModel, unmatched: [...unmatched].map(([name, v]) => ({ name, ...v })).sort((a, b) => b.n - a.n), recordsFrom: { blocks: firstAt(blocksFile), output: firstAt(path.join(recordsDir, 'hook-output.tsv')), alerts: firstAt(alertsFile) } };
+}
+
+// 세션 하나에서 메인 모델이 바뀐 때와 모델별 사람 말 시각을 읽는다. 실무자(곁가지) 줄은 뺀다.
+// 왜: 막음을 메인 모델로 갈라야 모델에 따라 어느 장치가 덜 걸리고 더 걸리는지 보인다(RETRO 「막는 장치 효과 보기」).
+// 전제: 사람 말은 회고와 같은 판정(isHumanTurn)으로 세고, 그 말에 답한 모델 몫으로 넣는다(모델을 바꾸고 친 말은 새 모델이 답한다). 답이 없는 끝말은 마지막 모델 몫이다.
+export async function sessionModels(file, since) {
+  const changes = [];
+  const human = {};
+  let cur = null;
+  let pending = [];
+  const give = () => {
+    if (pending.length && cur) (human[cur] ??= []).push(...pending);
+    pending = [];
+  };
+  const rl = linesOf(file);
+  for await (const line of rl) {
+    const asst = line.includes('"type":"assistant"');
+    if (!asst && !((line.includes('"type":"user"') || line.includes('"queued_command"')) && line.includes('"human"'))) continue;
+    if (line.includes('"isSidechain":true')) continue;
+    if (asst) {
+      const raw = /"model":"([^"]+)"/.exec(line)?.[1];
+      if (!raw || raw.startsWith('<')) continue;
+      const model = baseModel(raw);
+      if (model !== cur) {
+        let ts = 0;
+        try {
+          ts = Date.parse(JSON.parse(line).timestamp ?? '') || 0;
+        } catch {
+          ts = 0;
+        }
+        changes.push({ ts, model });
+        cur = model;
+      }
+      give();
+      continue;
+    }
+    let o;
+    try {
+      o = unqueue(JSON.parse(line));
+    } catch {
+      continue;
+    }
+    const ts = Date.parse(o.timestamp ?? '');
+    if (o.type !== 'user' || o.isSidechain || !(ts >= since)) continue;
+    const text = textOf(o.message?.content);
+    if (text.trim() && isHumanTurn(o, text)) pending.push(ts);
+  }
+  give();
+  return { changes, human };
+}
+
+// 세션별로 읽은 것(sessionModels)을 모아, 그 세션의 그 시각에 메인이던 모델을 찾는 함수와 모델별 합계를 낸다.
+// 전제: 모델은 사람 말이 많은 순으로 둔다. 맨 앞(표본이 가장 큰 모델)이 견주는 기준이다. 처음 나온 때로 옛 모델과 새 모델을 가르지 않는다.
+//   까닭: 두 모델을 오가며 쓰는 설치에서는 처음 나온 때가 지금 쓰는 모델을 가리지 못해 실마리의 방향이 거꾸로 나왔다. minHuman보다 사람 말이 적은 모델은 견줄 수 없어 뺀다.
+export function modelIndex(sessions, { minHuman = 30 } = {}) {
+  const totals = new Map();
+  const slot = (m) => totals.get(m) ?? totals.set(m, { model: m, human: 0, sessions: 0, turns: [] }).get(m);
+  for (const s of sessions.values()) {
+    for (const m of new Set(s.changes.map((c) => c.model))) slot(m).sessions++;
+    for (const [m, list] of Object.entries(s.human)) slot(m).turns.push(...list);
+  }
+  for (const t of totals.values()) {
+    t.turns.sort((a, b) => a - b);
+    t.human = t.turns.length;
+  }
+  const models = [...totals.values()].filter((t) => t.human >= minHuman).sort((a, b) => b.human - a.human || a.model.localeCompare(b.model));
+  const kept = new Set(models.map((t) => t.model));
+  const modelAt = (sid, ts) => {
+    const ch = sessions.get(sid)?.changes;
+    if (!ch?.length) return null;
+    let m = ch[0].model;
+    for (const c of ch) if (c.ts <= ts) m = c.model;
+    return kept.has(m) ? m : null;
+  };
+  return { models, modelAt };
+}
+
+// 그 시각부터의 사람 말 수(정렬된 시각 목록에서 센다).
+const turnsFrom = (m, from) => {
+  if (!from || !m.turns) return m.human;
+  let lo = 0;
+  let hi = m.turns.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (m.turns[mid] < from) lo = mid + 1;
+    else hi = mid;
+  }
+  return m.turns.length - lo;
+};
+const rate = (n, human) => (human ? Math.round((n / human) * 1000) / 10 : 0);
+
+// 막음 줄 하나를 기준 모델(models 맨 앞)과 다른 모델의 사람 말 100번당 막음으로 견준다.
+// 실마리는 기준 모델의 비율로 그 모델에 기대한 수와 실제 수의 차이로 달고, 어느 모델이 옛 것인지는 정하지 않는다(읽는 쪽이 앞으로 쓸 모델을 안다).
+// 전제(헛실마리를 줄이는 거르기):
+//  - 분모는 그 줄의 첫 막음(r.first) 뒤의 사람 말만 센다. 기간 중에 새로 생긴 판정이 그 뒤에 많이 쓴 모델에서 는 것처럼 보이지 않게 하려는 것이다.
+//  - 어느 한쪽 분모가 minHuman 아래면 달지 않는다. 「적게 걸림」은 기대한 수가 8 이상이고 실제가 그 3할 이하일 때, 「많이 걸림」은 실제가 5 이상이고 기대의 두 배와 기대+3×√기대를 모두 넘을 때만 단다(우연히 붙을 확률을 둘 다 2% 아래로).
+//  - 실무자 끝(SubagentStop)에서 막는 장치는 실무자 모델의 일이라 메인 모델로 견주지 않고 그렇게 적는다.
+//  - 알림이나 셈 기록이 있거나 원본에 없는 판정은 모델이 아니라 고침 탓일 수 있어 덧붙여 적는다.
+export function modelCompare(r, models, { minHuman = 30 } = {}) {
+  const denom = models.map((m) => turnsFrom(m, r.first));
+  const counts = models.map((m) => r.byModel?.[m.model] ?? 0);
+  const rates = counts.map((n, i) => rate(n, denom[i]));
+  const notes = [];
+  if ((r.device?.events ?? []).some((e) => e.event === 'SubagentStop')) return { rates, denom, hint: '실무자 끝 막음(메인 모델로 견주지 않음)' };
+  for (let i = 1; i < models.length; i++) {
+    if (denom[0] < minHuman || denom[i] < minHuman) continue;
+    const expected = (counts[0] / denom[0]) * denom[i];
+    const b = counts[i];
+    if (expected >= 8 && b <= expected * 0.3) notes.push(`${models[i].model}에서 적게 걸림`);
+    else if (b >= 5 && b >= expected * 2 && b >= expected + 3 * Math.sqrt(expected)) notes.push(`${models[i].model}에서 많이 걸림${(r.sessionMax ?? 0) * 2 >= b ? `(한 세션 최대 ${r.sessionMax}건)` : ''}`);
+  }
+  if (notes.length && (r.alertsRec ?? 0) + (r.logRec ?? 0) > 0) notes.push('알림이나 셈 기록도 있음');
+  if (notes.length && r.gone) notes.push('원본에 없음');
+  return { rates, denom, hint: notes.join(', ') };
 }
 
 // 판정을 돕는 실마리. 판정은 사람이 한다.
@@ -629,10 +862,11 @@ export function hintOf(r) {
   if (d.kind === '부품') return '';
   const blocks = Math.max(r.blocksRec, r.blocksTx);
   const empty = r.fpStop + r.resendPass;
-  const used = blocks + r.runs + r.asks + r.notes + (r.records ?? 0);
+  const used = blocks + r.alertsRec + r.logRec + r.runs + r.asks + r.notes + (r.records ?? 0);
+  if (r.key === null && used === 0 && d.askUnmeasured) return '승인 창은 재는 곳 없음';
   if (r.key === null && used === 0) return d.kind === '커밋 훅' ? '대화 막음 0(통과는 기록 없음)' : '쓰임 0';
   if (r.gone) return '원본에 없음(옛 이름이나 걷은 판정)';
-  if (r.key !== null && blocks === 0) return '막음 0';
+  if (r.key !== null && blocks === 0) return r.alertsRec + r.logRec > 0 ? '알림이나 셈만으로 내려감(막음 0)' : '막음 0';
   if (empty > blocks - empty && blocks > 0) return '좁힐 후보(헛막음이 잡은 수보다 많음)';
   return '';
 }

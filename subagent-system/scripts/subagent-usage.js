@@ -31,7 +31,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { RECORDS_DIR, PROJECTS_ROOT, listSessions, readJsonl, sessionCwd, projectRoot, baseModel, localDate, printTable, appendWithHeader, splitLines } from './claudeProjectPaths.js';
+import { RECORDS_DIR, PROJECTS_ROOT, agentSessionDir, agentTranscripts, findAgentTranscript, listSessions, readJsonl, sessionCwd, projectRoot, baseModel, localDate, printTable, appendWithHeader, splitLines } from './claudeProjectPaths.js';
 
 export const RATES_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'rates.json');
 const RATE_KEYS = ['input', 'write5m', 'write1h', 'cacheRead', 'output'];
@@ -196,8 +196,8 @@ function runHook() {
     const a = collectAgent(transcript, input.agent_type, rates);
     if (!a) return;
     const agentId = input.agent_id ?? path.basename(transcript, '.jsonl').replace(/^agent-/, '');
-    const sessionId = input.session_id ?? path.basename(path.dirname(path.dirname(transcript)));
-    const sessionDir = path.dirname(path.dirname(transcript));
+    const sessionDir = agentSessionDir(transcript);
+    const sessionId = input.session_id ?? path.basename(sessionDir);
     // 세션 중 cd로 훅 입력의 cwd가 하위 폴더로 바뀔 수 있어, 세션이 시작한 cwd(세션 기록 맨 앞)를 먼저 쓴다.
     const cwd = sessionCwd(`${sessionDir}.jsonl`) ?? input.cwd ?? sessionCwd(transcript) ?? path.basename(path.dirname(sessionDir));
     const line = [a.date, projectRoot(cwd), sessionId, agentId, a.agentType, a.model, a.effort, a.description, a.sum.input, writes(a.sum), a.sum.read, a.sum.output, a.requests, a.seconds, costCell(a)].join('\t');
@@ -248,8 +248,8 @@ export function locateTranscript(session, agentId) {
     return null;
   }
   for (const d of dirs) {
-    const file = path.join(PROJECTS_ROOT, d, session, 'subagents', `agent-${agentId}.jsonl`);
-    if (fs.existsSync(file)) return file;
+    const file = findAgentTranscript(path.join(PROJECTS_ROOT, d, session, 'subagents'), agentId);
+    if (file) return file;
   }
   return null;
 }
@@ -302,15 +302,11 @@ function main() {
   }
 
   for (const s of sessions) {
-    const dir = path.join(s.dir, s.id, 'subagents');
-    const agents = fs.existsSync(dir)
-      ? fs
-          .readdirSync(dir)
-          .filter((f) => f.endsWith('.jsonl') && fs.existsSync(path.join(dir, f.replace(/\.jsonl$/, '.meta.json'))))
-          .map((f) => collectAgent(path.join(dir, f), undefined, rates))
-          .filter(Boolean)
-          .sort((a, b) => a.start.localeCompare(b.start))
-      : [];
+    const agents = agentTranscripts(path.join(s.dir, s.id, 'subagents'))
+      .filter((f) => fs.existsSync(f.replace(/\.jsonl$/, '.meta.json')))
+      .map((f) => collectAgent(f, undefined, rates))
+      .filter(Boolean)
+      .sort((a, b) => a.start.localeCompare(b.start));
 
     for (const a of agents) for (const m of a.unknown) unknownSeen.add(m);
     console.log(`세션 ${s.id}`);

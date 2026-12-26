@@ -27,11 +27,11 @@
  *   node scripts/subagent-retro.js --restore-kind "<일 이름>"          사용자가 다시 넣으라고 한 일 이름을 removedKinds에서 뺌(비면 키를 지움). 다른 키는 그대로
  *   node scripts/subagent-retro.js --remove-def "<정의 이름>"          회고가 지운 정의 이름을 config.json의 removedDefs(배열)에 더함. 이미 있으면 그대로. 다른 키는 그대로, 설정 파일이 없거나 깨졌으면 쓰지 않고 종료 코드 1
  *   node scripts/subagent-retro.js --restore-def "<정의 이름>"         정의를 다시 만들 때 그 이름을 removedDefs에서 뺌(비면 키를 지움). 다른 키는 그대로
- *   node scripts/subagent-retro.js --shortfalls                       지난 회고 메모와, 마지막 회고 뒤 사용 기록 메모의 `모자람:`과 `모자람(<태그>):` 줄을 찍음(아무것도 쓰지 않음)
+ *   node scripts/subagent-retro.js --shortfalls                       지난 회고 메모와, 마지막 회고 뒤 사용 기록 메모의 `모자람:`과 `모자람(<태그>):` 줄, 자동 기록 훅이 실무자 보고에서 옮긴 brief-shortfalls.tsv 줄을 찍음(아무것도 쓰지 않음)
  *   node scripts/subagent-retro.js --check-fable <agentId> [--project <폴더>]  Fable로 보낸 에이전트의 비용 기록 모델 열을 설정(modelOverrides, ANTHROPIC_DEFAULT_FABLE_MODEL)과 견줘 Fable 여부, 그 판정의 뜻, 사용 기록에 쓸 --def, 사용자에게 알릴 말을 찍음. --project는 세션을 연 폴더(기본은 지금 폴더). 아무것도 쓰지 않음. `--check-fable --help`는 언제 돌리고 어떻게 읽는지 전부 찍음
  *   node scripts/subagent-retro.js --record-kit-hashes                키트가 통째로 바꾸는 설치본 파일(스크립트 폴더 전체, RETRO.md, GUIDE의 사용자 구역 밖, 정의의 description과 글쓰기 줄 밖, /retro 스킬)의 sha256을 config.json의 kitFileHashes에 적음(전체를 새로 씀). 설정 파일이 없거나 깨졌으면 쓰지 않고 종료 코드 1
  *   node scripts/subagent-retro.js --check-kit-hashes [--kit <키트 폴더>]  설치본 파일을 kitFileHashes와 견줘 기록과 다른 파일(손으로 고쳤을 수 있음)과 없어진 파일을 찍음. removedDefs에 든 정의가 없는 것은 회고가 지운 것이라 따로 찍음. --kit을 주면 다른 파일 가운데 그 키트 폴더(subagent-system이 든 폴더)의 새 키트와 같은 파일에 표시를 붙임(업데이트가 이미 놓은 파일. 스킬은 $HOME/.claude를 절대 경로로 풀어 쓴 꼴도 같게 봄). 기록이 없으면 그렇다고 찍음. 아무것도 쓰지 않고 항상 종료 코드 0
- *   node scripts/subagent-retro.js --check                           표와 실제 배정이 어긋난 곳을 찍음(다른 정의로 보낸 기록, 정의 description과 표 칸의 차이, 정의 파일 없는 칸, removedDefs에 든 정의인데 표 칸에 일이 있는 칸). 문제가 있으면 종료 코드 1
+ *   node scripts/subagent-retro.js --check                           표와 실제 배정이 어긋난 곳을 찍음(지난 회고 뒤 다른 정의로 보낸 기록, 정의 description과 표 칸의 차이, 정의 파일 없는 칸, removedDefs에 든 정의인데 표 칸에 일이 있는 칸). 문제가 있으면 종료 코드 1
  *   node scripts/subagent-retro.js --repeats [--since YYYY-MM-DD]    최근 30일(--since면 그 날 0시 뒤)의 대화에서 같은 꼴로 되풀이된 사용자 지시, Bash 명령, Agent 지시문을 종류별 상위 20개 찍음. 회고마다 돌지 않고, 마지막으로 돈 날(config.json의 repeatsRunDate)에서 30일이 안 지났으면 건너뜀(--since를 주면 건너뛰지 않고 날짜도 남기지 않음). 설정 파일이 있으면 repeatsRunDate만 씀. 후보는 같은 꼴 3번 이상, 세션 2개 이상. 기록이 없어도 종료 코드 0이고 --since 형식이 틀릴 때만 1
  *   node scripts/subagent-retro.js --extract <파일>                   위에 더해 사용자 메시지를 <파일>에 씀
  *   node scripts/subagent-retro.js --messages <파일> --labels <파일>   정정을 반영해 다시 찍고 정정 기록에 덧붙임
@@ -58,12 +58,13 @@ import { locateTranscript } from './subagent-usage.js';
 import { claudeMdVerdict } from './claudeMdTidy.js';
 import { CLAUDE_DIR, RECORDS_DIR, GUIDE_FILE, AGENTS_DIR, CONFIG_FILE, PROJECTS_ROOT, listSessions, readJsonl, sessionCwd, projectRoot, localDate, retentionDays, printTable, appendWithHeader, splitLines } from './claudeProjectPaths.js';
 import { appendHistory, healthHistoryFile, totalGate, totalsHistory } from './docHealth.js';
-import { parseUsage, parseCost, parseCorrections, summarize, downCandidates, upCandidates, resendsOf, lastLineByAgent, extractMessages, extractSince, parseLabels, agentsFromCell, repeatedLabels, findLaterBoundary, parseRoutingTable, tableKindSet, pinnedCellSet, unknownKindGroups, unknownKindNames, unknownModelSummary, checkRouting, descriptionOf, usageLineFromArgs, retroDue, periodSnoozeLossDate, retentionLossDate, retroLine, retroStage, floorMap, tableTrials, tableSnapshot, trialVerdict, costFailHistory, downFailHistory, floorProposals, DOWN_FAIL_LIMIT, isRetrial, mixedCells, retrialHistory, retrialPlan, undecidedRuns, undecidedKey, MIXED_MIN_FAILS, MIXED_MIN_OKS, RETRIAL_START, COST_SIMILAR_RATIO, COST_TRIAL_MIN, COST_TRIAL_MAX, UNDECIDED_LIMIT, snoozeLine, unloggedCostSince, upPiles, parseConfig, claudeMdSummary, extractSkillUses, docReviewTargets, configTextWithDocHashes, DOC_REVIEW_MAX, configTextWithMode, configTextWithFailures, configTextWithoutKeptLines, configTextWithKeptLines, configTextWithRemovedKinds, configTextWithKitHashes, judgeFableModel, latestFableVersion, kitFileHashesOf, diffKitHashes, guideTextOutsideZones, definitionTextForHash, sha256, KIT_DEF_NAMES, kindNameOf, RETRO_FAIL_LIMIT, RETRO_MODES, lockState, countPending, pendingTitles, staleProposals, staleProposalsText, proposalApplyRatio, PROPOSAL_STALE_DAYS, dueHead, LOCK_STALE_MS, STABLE_RETROS, UP_MIN_COUNT, UP_MIN_RATIO, extractRepeatItems, rankRepeats, REPEAT_KINDS, REPEAT_MIN_COUNT, REPEAT_MIN_SESSIONS, REPEAT_TOP, hasShortfall, memoMarks, similarTags, tagUniverse, parseFixes, mergedLabelRows, isAbsolutePath, FABLE_VERDICT_NOTES, REPEATS_PERIOD_DAYS, daysBetweenDates, configTextWithRepeatsDate } from './subagentRetroHelpers.js';
+import { parseUsage, parseCost, parseCorrections, summarize, downCandidates, upCandidates, resendsOf, lastLineByAgent, extractMessages, extractSince, parseLabels, agentsFromCell, repeatedLabels, findLaterBoundary, parseRoutingTable, tableKindSet, pinnedCellSet, foldNumbered, unknownKindGroups, unknownKindNames, unknownModelSummary, checkRouting, descriptionOf, usageLineFromArgs, retroDue, periodSnoozeLossDate, retentionLossDate, retroLine, retroStage, floorMap, tableTrials, tableSnapshot, trialVerdict, costFailHistory, modelShift, pairQueue, parsePairs, SHIFT_MIN_RUNS, SHIFT_OLD_RUNS, SHIFT_DAYS, SHIFT_COST_RATIO, PAIR_DAYS, PAIR_MIN_RUNS, PAIR_NEED, PAIR_AT_ONCE, downFailHistory, floorProposals, DOWN_FAIL_LIMIT, isRetrial, mixedCells, retrialHistory, retrialPlan, undecidedRuns, undecidedKey, idleTrials, IDLE_RETROS, IDLE_MIN_AGENTS, MIXED_MIN_FAILS, MIXED_MIN_OKS, RETRIAL_START, COST_SIMILAR_RATIO, COST_TRIAL_MIN, COST_TRIAL_MAX, UNDECIDED_LIMIT, snoozeLine, unloggedCostSince, upPiles, parseConfig, claudeMdSummary, extractSkillUses, docReviewTargets, configTextWithDocHashes, DOC_REVIEW_MAX, configTextWithMode, configTextWithFailures, configTextWithoutKeptLines, configTextWithKeptLines, configTextWithRemovedKinds, configTextWithKitHashes, judgeFableModel, latestFableVersion, kitFileHashesOf, diffKitHashes, guideTextOutsideZones, definitionTextForHash, sha256, KIT_DEF_NAMES, kindNameOf, RETRO_FAIL_LIMIT, RETRO_MODES, lockState, countPending, pendingTitles, staleProposals, staleProposalsText, proposalApplyRatio, PROPOSAL_STALE_DAYS, dueHead, LOCK_STALE_MS, STABLE_RETROS, UP_MIN_COUNT, UP_MIN_RATIO, extractRepeatItems, rankRepeats, REPEAT_KINDS, REPEAT_MIN_COUNT, REPEAT_MIN_SESSIONS, REPEAT_TOP, hasShortfall, memoMarks, similarTags, tagUniverse, parseFixes, mergedLabelRows, isAbsolutePath, FABLE_VERDICT_NOTES, REPEATS_PERIOD_DAYS, daysBetweenDates, configTextWithRepeatsDate } from './subagentRetroHelpers.js';
 
 const requireCjs = createRequire(import.meta.url);
 const USAGE_FILE = path.join(RECORDS_DIR, 'subagent-usage.tsv');
 const COST_FILE = path.join(RECORDS_DIR, 'subagent-cost.tsv');
 const CORRECTIONS_FILE = path.join(RECORDS_DIR, 'subagent-corrections.tsv');
+const PAIR_FILE = path.join(RECORDS_DIR, 'pair-trials.tsv');
 const FIXES_FILE = path.join(RECORDS_DIR, 'fixes.tsv');
 const LOCK_FILE = path.join(RECORDS_DIR, 'retro.lock');
 // 환경 변수는 설치본의 제안 목록을 건드리지 않고 시험하려는 용도다.
@@ -122,7 +123,7 @@ function trialText(v) {
   const head = `${v.cellDef ?? '?'} / ${kindLabel(v.kind)} → ${v.def}  ${v.state}${v.agentId ? `(${v.agentId})` : ''}`;
   const many = v.sentAgents > 1 ? `, 같은 시험을 ${v.sentAgents}건 보냄(앞 ${v.judgedAgents}건의 중앙값으로 판정)` : '';
   if (v.state === '대기') return `${head}  판정: 아직 보내지 않음`;
-  const cost = v.cost !== undefined ? `, 시험 중앙값 ${money(v.cost)}, 원래 칸 평균 ${money(v.baseline)}` : '';
+  const cost = v.cost !== undefined ? `, 시험 중앙값 ${money(v.cost)}, 원래 칸 평균 ${money(v.baseline)}${v.baselineFrom === '앞 기록' ? '(구간 안 기록이 없어 앞 기록 마지막 5건)' : ''}` : '';
   const secs = v.seconds !== undefined ? `, 시험 중앙값 ${v.seconds ?? '모름'}초, 원래 칸 평균 ${v.baselineSeconds === null ? '모름' : `${Math.round(v.baselineSeconds)}초`}` : '';
   return `${head}  판정: ${v.verdict}${v.reason ? `(${v.reason})` : ''}${cost}${secs}${many}`;
 }
@@ -218,12 +219,16 @@ function printCheck() {
   const { cells, problems } = parseRoutingTable(fs.readFileSync(ROUTING_FILE, 'utf8'));
   if (problems.length) return fail(`표를 읽지 못했습니다: ${problems.join('; ')}`);
   const hasUsage = fs.existsSync(USAGE_FILE);
-  const r = checkRouting({ cells, usage: hasUsage ? parseUsage(fs.readFileSync(USAGE_FILE, 'utf8')).all : null, descriptions: readDescriptions(cells), removedDefs: readConfig().removedDefs });
+  // 지난 회고 앞 기록은 그 회고가 이미 보고 표를 고친 뒤라, 지금 표와 견주면 고칠 수 없는 어긋남이 늘 남아 종료 코드가 늘 1이 된다. 이번 회고 구간만 문제로 센다.
+  const parsed = hasUsage ? parseUsage(fs.readFileSync(USAGE_FILE, 'utf8')) : null;
+  const r = checkRouting({ cells, usage: parsed ? parsed.target : null, descriptions: readDescriptions(cells), removedDefs: readConfig().removedDefs });
+  const older = parsed && parsed.boundary ? checkRouting({ cells, usage: parsed.all.filter((x) => x.line <= (parsed.boundary.lineCount ?? parsed.boundary.line)), descriptions: new Map(), removedDefs: [] }).mismatched : [];
 
-  console.log('표 칸과 다른 정의로 보낸 기록(전체 기록. 올림, 칸의 시험 표시가 가리키는 정의, opus-xhigh와 fable-high는 뺌. 표가 바뀌기 전 기록일 수 있어 마지막 날짜를 봄)');
+  console.log(`표 칸과 다른 정의로 보낸 기록(${parsed?.boundary ? '지난 회고 뒤 기록' : '전체 기록'}. 올림, 칸의 시험 표시와 짝 표시가 가리키는 정의, opus-xhigh와 fable-high는 뺌)`);
   if (!hasUsage) console.log(`  사용 기록이 없어 건너뜁니다: ${USAGE_FILE}`);
   for (const g of r.mismatched) console.log(`  ${kindLabel(g.kind)}  ${g.def} ${g.count}건  표의 칸 ${g.expected.join(', ')}  마지막 ${g.last}`);
   if (hasUsage && !r.mismatched.length) console.log('  없음');
+  if (older.length) console.log(`  (지난 회고 앞 기록의 어긋남 ${older.length}묶음 ${older.reduce((a, g) => a + g.count, 0)}건은 그 회고가 본 것이라 세지 않음)`);
 
   console.log(`\n정의 description과 표 칸이 다른 곳(${AGENTS_DIR})`);
   for (const d of r.descriptionDiffs) {
@@ -279,6 +284,24 @@ function printClaudeMd() {
   console.log(`\nCLAUDE.md 정리: ${v.target ? '정리 제안 대상' : `정리 제안 대상 아님(${v.reason})`}  ${counts}  ${file}${cleared}`);
 }
 
+function printModelShift(parsed, costMap, correctionMap, table) {
+  const { rows, gathering } = modelShift({ cells: table.cells ?? [], all: parsed.all, retros: parsed.retros, costMap, correctionsByAgent: correctionMap, today: localDate(todayForDue()) });
+  console.log(`새 모델 버전 견주기(새 버전이 처음 돈 뒤 ${SHIFT_DAYS}일 동안. 칸마다 옛 버전 마지막 ${SHIFT_OLD_RUNS}명까지와, 새 버전에서 그 일이 지금 칸으로 옮겨 온 뒤 전체의 실패율, 비용과 시간 중앙값. 양쪽 ${SHIFT_MIN_RUNS}명 이상일 때만. 비용은 ${SHIFT_COST_RATIO * 100}% 넘게 달라야 비싸짐, 싸짐. 「나빠짐」은 올리기 후보와 같은 문턱을 넘고 옛 버전보다 실패율이 높은 칸)`);
+  const side = (x) => `${x.runs}명, 실패 ${x.fails}명(${(x.ratio * 100).toFixed(0)}%), ${money(x.cost)}, ${x.seconds === null ? '모름' : `${Math.round(x.seconds)}초`}`;
+  if (!table.known) return console.log(`  표를 읽지 못해 보지 못했습니다: ${table.problems.join('; ')}`);
+  for (const r of rows) console.log(`  ${r.verdict}: ${r.def} / ${kindLabel(r.kind)}  ${r.from} ${side(r.before)} → ${r.to} ${side(r.after)}`);
+  if (!rows.length) console.log('  없음');
+  if (gathering) console.log(`  기록 모으는 중: ${gathering}칸`);
+}
+
+function printPairQueue(parsed, costMap, correctionMap, table) {
+  const queue = pairQueue({ cells: table.cells ?? [], all: parsed.all, costMap, correctionsByAgent: correctionMap, pairs: parsePairs(readIfExists(PAIR_FILE)), today: localDate(todayForDue()) });
+  console.log(`「(고정)」 칸 짝 시험(지난 ${PAIR_DAYS}일에 ${PAIR_MIN_RUNS}번 이상 돈 칸을 비용이 큰 순으로. 두 쪽 다 지금 모델 버전으로 돈 짝 시험 ${PAIR_NEED}건으로 판정. 「시험할 차례」 가운데 파일을 고치는 일을 건너뛰고 위에서 ${PAIR_AT_ONCE}칸에 표시)`);
+  if (!table.known) return console.log(`  표를 읽지 못해 보지 못했습니다: ${table.problems.join('; ')}`);
+  for (const q of queue) console.log(`  ${q.verdict}: ${q.def} / ${kindLabel(q.kind)} → ${q.to}  ${q.runs}번 ${money(q.spent)}, 짝 시험 ${q.pairs}/${PAIR_NEED}건`);
+  if (!queue.length) console.log('  없음');
+}
+
 function printReport(parsed, costMap, correctionMap, showCorrections, table) {
   const { boundary } = parsed;
   console.log(boundary ? `회고 경계: ${boundary.at ? boundary.at.toISOString() : '시각 없음'} 뒤 ${parsed.target.length}줄` : `회고 경계 없음: 전체 ${parsed.target.length}줄`);
@@ -287,7 +310,7 @@ function printReport(parsed, costMap, correctionMap, showCorrections, table) {
     c.def, c.kind, c.count, c.ok, c.redo, c.up, showCorrections ? c.corrections : '-',
     c.costKnown ? c.costSum.toFixed(3) : '-', c.costAvg === null ? '-' : c.costAvg.toFixed(3), c.paired, c.costUnknown, c.avgSeconds ?? '-',
   ];
-  printTable([['정의', '일 종류', '건수', 'ok', '재지시', '올림', '정정', '비용 합계($)', '건당 평균($)', '짝지은 에이전트 수', '비용 모름(건)', '평균 초'], ...s.rows.map(cell), cell(s.total)], 2);
+  printTable([['정의', '일 종류', '건수', 'ok', '재지시', '올림', '정정', '비용 합계($)', '건당 평균($)', '짝지은 에이전트 수', '비용 모름(건)', '평균 초'], ...foldNumbered(s.rows, new Set((table.cells ?? []).flatMap((c) => c.kinds))).map(cell), cell(s.total)], 2);
   const stage = retroStage(parsed.retroChanged, { trialsPending: table.trials.length > 0 });
   console.log(`회고 기준: ${stage.threshold}건 (${stage.phase}${stage.stable ? ': 바꾼 칸이 0인 회고가 ' + STABLE_RETROS + '번 이어짐' : ''}${stage.held ? ': 판정 전 시험 표시가 있어 표 안정으로 보지 않음' : ''})`);
   const piles = upPiles(parsed.target, correctionMap);
@@ -298,9 +321,12 @@ function printReport(parsed, costMap, correctionMap, showCorrections, table) {
 
   const history = downFailHistory(parsed, costMap, correctionMap);
   const failNote = (kind) => (history.get(kind)?.count ? `  (내림 실패 ${history.get(kind).count}번)` : '');
-  const verdicts = table.trials.map((t) => trialVerdict(t, parsed.target, costMap, correctionMap));
-  const down = downCandidates(parsed.all, correctionMap, table.pinned, table.floors, costFailHistory(parsed, costMap, correctionMap, verdicts));
-  console.log('\n내려 보기 후보(→ 뒤는 다음에 시험할 정의. 비용으로 실패한 정의는 같은 모델의 한 칸 아래 effort로 대신함. 파일 전체 마지막 5건이 모두 ok, 정정 없음. 표의 「(고정)」 칸, 바로 아래 칸이 최저선보다 아래인 칸, 「무조건 Opus」 영역, 사다리 밖 정의, opus-xhigh, fable-high, haiku-low는 뺌)');
+  const targetSet = new Set(parsed.target);
+  const beforeTarget = parsed.all.filter((r) => !targetSet.has(r));
+  const verdicts = table.trials.map((t) => trialVerdict(t, parsed.target, costMap, correctionMap, beforeTarget));
+  const cellOf = new Map((table.cells ?? []).flatMap((c) => c.kinds.map((k) => [k, `${c.model}-${c.effort}`])));
+  const down = downCandidates(parsed.all, correctionMap, table.pinned, table.floors, costFailHistory(parsed, costMap, correctionMap, verdicts), table.known ? cellOf : null);
+  console.log('\n내려 보기 후보(→ 뒤는 다음에 시험할 정의. 비용으로 실패한 정의는 같은 모델의 한 칸 아래 effort로 대신함. 파일 전체 마지막 5건이 모두 ok, 정정 없음. 지금 표 칸의 정의로 돈 기록만 봄. 표의 「(고정)」 칸, 바로 아래 칸이 최저선보다 아래인 칸, 「무조건 Opus」 영역, 사다리 밖 정의, opus-xhigh, fable-high, haiku-low는 뺌)');
   if (!table.known) console.log(`  표를 읽지 못해 「(고정)」 칸과 최저선을 빼지 못했습니다. 아래 후보에 그런 칸이 섞여 있을 수 있습니다: ${table.problems.join('; ')}`);
   for (const c of down) console.log(`  ${c.def} / ${c.kind} → ${c.to}${failNote(c.kind)}`);
   if (!down.length) console.log('  없음');
@@ -314,13 +340,14 @@ function printReport(parsed, costMap, correctionMap, showCorrections, table) {
     if (v.verdict === '판정 불가' && (runs.get(undecidedKey(v)) ?? 0) + 1 >= UNDECIDED_LIMIT) console.log(`판정 불가 ${UNDECIDED_LIMIT}번이라 시험 표시를 지움: ${trialName(v)}`);
   }
 
+  for (const v of idleTrials(parsed, verdicts)) console.log(`일 없음: 표시가 붙은 뒤 회고 ${IDLE_RETROS}번 동안 그 칸에 온 일이 ${v.agents}명(${IDLE_MIN_AGENTS}명 아래)이라 시험 표시를 지움: ${trialName(v)}`);
+
   console.log(`\n내림 실패(회고 표시에 남은 표 모양으로 셈. 시험 실패와, 내린 칸을 다시 올린 것. 최저선 아래로 보낸 다시 시험은 세지 않음. 최저선이 바뀌면 0부터 다시 셈)`);
   const fails = [...history.values()].filter((h) => h.count || h.lowered).sort((a, b) => b.count - a.count || a.kind.localeCompare(b.kind));
   for (const h of fails) console.log(`  ${kindLabel(h.kind)}  ${h.count}번${h.failedDefs.length ? `(실패한 정의 ${h.failedDefs.join(', ')})` : ''}${h.lowered ? ', 지금 내린 칸' : ''}`);
   if (!fails.length) console.log('  없음');
 
   const { up, watch } = upCandidates(s.rows);
-  const cellOf = new Map((table.cells ?? []).flatMap((c) => c.kinds.map((k) => [k, `${c.model}-${c.effort}`])));
   const mixed = mixedCells(parsed.target, correctionMap, cellOf);
   const mixedKinds = new Set(mixed.map((m) => m.kind));
   console.log(`\n섞인 칸(회고 구간에서 한 일 종류의 실패(올림, 정정) ${MIXED_MIN_FAILS}건 이상이면서 성공(모든 줄 ok, 정정 없음) ${MIXED_MIN_OKS}건 이상. 두 묶음의 지시문을 읽고 맡기기 전에 볼 수 있는 기준으로 쪼갤지 봄. 지시문은 대화 기록 파일의 첫 사용자 메시지)`);
@@ -369,6 +396,8 @@ function printReport(parsed, costMap, correctionMap, showCorrections, table) {
   console.log(`지켜볼 칸(올림이나 정정이 붙은 에이전트가 ${UP_MIN_COUNT}명 이상이지만 ${UP_MIN_RATIO * 100}%가 안 됨. 아직 올리지 않음. 올릴 칸이 없는 정의는 뺌)`);
   for (const c of watch) console.log(`  ${c.def} / ${c.kind}  ${pctOf(c)}`);
   if (!watch.length) console.log('  없음');
+  printModelShift(parsed, costMap, correctionMap, table);
+  printPairQueue(parsed, costMap, correctionMap, table);
   printUnknownGroups(s.rows, table, showCorrections);
   printUnknownModels(costMap);
   printClaudeMd();
@@ -545,7 +574,7 @@ function applyLabels(opts, parsed, costMap, table) {
 
   console.log('\n반복 지적(같은 이름표 2건 이상, 규칙이 먹히지 않는 신호. 「이번 구간」은 이번 메시지에서 나온 건수, 「고침 기록」은 --fix로 적은 마지막 고침)');
   const repeated = repeatedLabels(everything);
-  // 누적 건수만 보이면 회고마다 같은 긴 목록을 보고 어느 것이 이번에 다시 났는지, 고친 적이 있는지 가리지 못해 고친 적 없는 지적이 되풀이돼도 걸리지 않는다(2026-11-01 「목표를 놓침」 12건, 고침 기록 없음).
+  // 누적 건수만 보이면 회고마다 같은 긴 목록을 보고 어느 것이 이번에 다시 났는지, 고친 적이 있는지 가리지 못해 고친 적 없는 지적이 되풀이돼도 걸리지 않는다.
   const lastFix = new Map();
   for (const f of parseFixes(readFixes())) if (!lastFix.has(f.label) || f.at > lastFix.get(f.label)) lastFix.set(f.label, f.at);
   const freshCount = new Map();
@@ -600,7 +629,7 @@ function mark(opts) {
 function logUsage(args) {
   const { line, error } = usageLineFromArgs(args);
   if (error) fail(`${error}\n자세한 사용법: node subagent-retro.js --log --help`);
-  // 자동 기록 훅이 이미 같은 agentId의 ok 줄을 적었으면 ok에 모자람, 개선, 높임이 없는 줄은 같은 내용을 한 번 더 적을 뿐이다. 메인이 결과 요약을 메모로 다시 적느라 한 주에 350번 안팎 큰 문맥 위에서 이 명령을 불렀다(2026-11-03 한 프로젝트 메인 세션 실측).
+  // 자동 기록 훅이 이미 같은 agentId의 ok 줄을 적었으면 ok에 모자람, 개선, 높임이 없는 줄은 같은 내용을 한 번 더 적을 뿐이다. 메인이 결과 요약을 메모로 다시 적느라 한 주에 350번 안팎 큰 문맥 위에서 이 명령을 불렀다.
   const cols = line.split('\t');
   const agentId = cols[8].split(' ')[0];
   // 앞 줄이 ok가 아니면(재지시, 올림) 뒤 ok 줄이 마지막 줄을 바꾸는 뜻이 있으니 그대로 적는다.
@@ -619,7 +648,7 @@ function logUsage(args) {
     const like = similarTags(t, names);
     console.log(like.length ? `새 태그 ${t}(비슷한 기존 태그 ${like.join(', ')})` : `새 태그 ${t}`);
   }
-  // 「지시」, 「도구」 같은 갈래 이름은 서로 다른 모자람을 한 태그로 모아, 쌓여도 고칠 줄을 가리키지 못하고 같은 모자람이 다른 태그로 갈려 쌓임에 걸리지 않는다(2026-11-01 「지시」 19건이 고침 없이 쌓임).
+  // 「지시」, 「도구」 같은 갈래 이름은 서로 다른 모자람을 한 태그로 모아, 쌓여도 고칠 줄을 가리키지 못하고 같은 모자람이 다른 태그로 갈려 쌓임에 걸리지 않는다.
   const vague = [...new Set(memoMarks(memo).flatMap((m) => m.tags))].filter((t) => t.replace(/\s+/g, '').length <= 2);
   for (const t of vague) console.log(`태그 ${t}는 갈래 이름이라 쌓여도 고칠 줄을 가리키지 못합니다. 빠진 것의 이름(예: 고침캡처장면, 개발DB정의읽기)으로 다시 적으세요.`);
   warnUnknownKind(line.split('\t')[3]);
@@ -927,6 +956,14 @@ function printShortfalls() {
   const at = lines.map((l) => l.split('\t')[2]).lastIndexOf('회고');
   console.log(`지난 회고 메모: ${at < 0 ? '' : lines[at].split('\t')[8]}`);
   for (const l of lines.slice(at + 1)) if (hasShortfall(l.split('\t').slice(8).join('\t'))) console.log(l);
+  // 자동 기록 훅(usage-autolog)이 실무자 답의 「지시에서 모자랐던 점」에서 옮긴 줄. 메인이 `--log`로 적지 않은 모자람도 회고가 보게 한다.
+  const since = at < 0 ? '' : lines[at].split('\t')[3] || '';
+  const auto = path.join(path.dirname(USAGE_FILE), 'brief-shortfalls.tsv');
+  const rows = fs.existsSync(auto) ? splitLines(fs.readFileSync(auto, 'utf8')).filter((l) => l.split('\t')[0] > since) : [];
+  if (rows.length) {
+    console.log(`실무자 보고의 「지시에서 모자랐던 점」(자동 기록, ${rows.length}줄. 시각, 프로젝트, 정의, 일 종류, agentId, 요지)`);
+    for (const l of rows) console.log(l);
+  }
 }
 
 const readJsonObject = (file) => {
@@ -1027,7 +1064,7 @@ const LOG_HELP = [
   '  표에 맞는 칸이 없으면 짧은 명사구로 새 일 이름을 짓고(괄호는 이름 끝에만) 짓기 전에 --kinds로 이미 쓴 이름을 본다. 같은 일이면 그 이름을 쓴다.',
   '  `(사용자가 뺐거나 회고가 쪼갠 옛 이름)`이 붙은 이름은 그 일을 맡겼으면 그대로 적고, `(회고가 쪼갠 옛 이름)`은 적지 않고 표의 `<이름>[<기준>]` 두 칸 가운데 맞는 쪽을 적는다.',
   '--memo: 첫머리에 Agent 결과의 agentId(없으면 적지 않고 오류. 훅 줄과 짝을 지어 한 에이전트를 한 번 세고 비용을 붙이려는 것). 결과가 재지시이면 「지시문 탓」과 지시에 빠졌던 것을 한 줄로.',
-  '  처음 보낼 때 표 칸보다 높은 정의로 보냈으면 `높임: <까닭>`을 붙인다(올림으로 다시 보낸 것은 뺀다). 회고가 표를 고칠지 습관을 고칠지 가르는 근거다.',
+  '  처음 보낼 때 표 칸보다 높은 정의로 보냈으면 지시문의 `높임: <까닭>` 줄을 자동 기록 훅이 메모에 옮기니 결과가 ok면 따로 적지 않는다(올림으로 다시 보낸 것은 뺀다). 회고가 표를 고칠지 습관을 고칠지 가르는 근거다.',
   '  결과가 ok여도 서브에이전트 보고 끝 「지시에서 모자랐던 점」이 「없음」이 아니면 끝에 `모자람(<태그>): <요지 한 줄>`을 붙인다.',
   '  일하는 방식과 규칙의 개선거리가 있으면 `개선(<태그>): <요지 한 줄>`도 붙인다(코드 개선거리는 보고에만 두고 적지 않는다).',
   '  태그는 체크리스트 한 줄이나 규칙 하나를 가리키는 15자 안팎의 이름표이고 쉼표와 괄호는 쓰지 않는다. 한 줄에 쉼표로 여럿 둘 수 있다(`모자람(a,b)`).',

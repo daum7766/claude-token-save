@@ -1,4 +1,4 @@
-// 무엇: 키트 문서가 가리키는 것이 실제로 있는지 본다(`docs/TESTING.md` 「문서 계약 시험」).
+// 무엇: 키트 문서가 가리키는 것이 실제로 있는지 본다(문서 계약 시험).
 //   (1) 문서의 백틱 `--플래그`가 키트 스크립트와 훅에 있다. 스크립트 이름이 같은 백틱 안에 있으면 그 스크립트에서 찾는다.
 //   (2) APPLY_GUIDE 「개인용과 회사용」 표의 첫 칸 `(키)`가 kit-setup.js나 kitProfile.js에 있다.
 //   (3) 문서의 백틱 `이름.js`가 scripts/나 hooks/에 있다(스킬이 프로젝트에 두라고 하는 스크립트는 견본 이름으로 본다).
@@ -52,7 +52,8 @@ const GUIDE_TEXT = SKIP ? '' : [path.join(SUB, 'APPLY_GUIDE.md'), ...BUNDLE_DOCS
 const SCRIPT_DIRS = [path.join(SUB, 'scripts'), path.join(SUB, 'hooks')];
 const SCRIPT_FILES = SCRIPT_DIRS.flatMap((d) => listFiles(d, '.js'));
 const scriptText = new Map(SCRIPT_FILES.map((f) => [path.basename(f), read(f)]));
-const ALL_SCRIPT_TEXT = [...scriptText.values()].join('\n');
+// 플래그 시험은 .cjs 스크립트(image-verdict.cjs 같은)의 플래그도 키트 스크립트의 것으로 본다.
+const ALL_SCRIPT_TEXT = [...scriptText.values(), ...SCRIPT_DIRS.flatMap((d) => listFiles(d, '.cjs')).map(read)].join('\n');
 // 스킬이 프로젝트 scripts/에 두라고 하는 스크립트의 이름. 스킬 견본(skills/*/templates/*.js)의 이름과, 견본 없이 인터페이스만 정해 프로젝트가 만들게 하는 capture-screenshot.js다.
 const SKILLS_DIR = path.join(SUB, 'skills');
 const TEMPLATE_NAMES = fs.existsSync(SKILLS_DIR)
@@ -65,12 +66,12 @@ const ALIAS_SCRIPT = { '<kit-setup>': 'kit-setup.js' };
 const spansOf = (text) => [...text.matchAll(/`([^`\n]+)`/g)].map((m) => m[1]);
 const rel = (f) => path.relative(REPO, f);
 
-// 바깥 도구가 받는 플래그(키트 스크립트에 없다). 문서에 새로 쓰면 여기에 더한다. `--new`와 `--only`는 저장소 `tools/kit-replay-diff.cjs`의 것이다(tools/는 이 시험이 읽는 scripts/와 hooks/ 밖이다).
+// 바깥 도구가 받는 플래그(키트 스크립트에 없다). 문서에 새로 쓰면 여기에 더한다. 저장소 `tools/`의 플래그도 여기에 든다(tools/는 이 시험이 읽는 scripts/와 hooks/ 밖이다).
 const OUTSIDE_FLAGS = new Set(['--new', '--only', '--help', '--expose-internals', '--test', '--test-reporter', '--settings', '--json', '--local', '--marketplace', '--values-stdin', '--continue', '--config', '--debug', '--get', '--unset']);
-// 바깥 도구(git, claude, 브라우저 자동화)와 프로젝트 쪽 스크립트(스킬 견본을 복사해 둔 것, 캡처 스크립트)의 플래그를 설명하는 문서라, 키트 스크립트 이름이 함께 없는 플래그는 보지 않는다.
-const EXTERNAL_DOC = (f) => /skills\/(git-work|screenshot-attach|before-after-report|mobile-check)\//.test(f.split(path.sep).join('/')) || ['BACKGROUND.md', 'BROWSER_CHECK.md'].includes(path.basename(f));
+// 바깥 도구(git, claude, orca, 브라우저 자동화)와 프로젝트 쪽 스크립트(스킬 견본을 복사해 둔 것, 캡처 스크립트)의 플래그를 설명하는 문서라, 키트 스크립트 이름이 함께 없는 플래그는 보지 않는다.
+const EXTERNAL_DOC = (f) => /skills\/(git-work|parallel-sessions|screenshot-attach|before-after-report|mobile-check)\//.test(f.split(path.sep).join('/')) || ['BACKGROUND.md', 'BROWSER_CHECK.md'].includes(path.basename(f));
 
-describe('TESTING 「문서 계약 시험」: 키트 문서가 가리키는 스크립트 플래그', { skip: SKIP }, () => {
+describe('문서 계약: 키트 문서가 가리키는 스크립트 플래그', { skip: SKIP }, () => {
   it('백틱 안의 --플래그는 키트 스크립트나 훅에 있고, 스크립트 이름이 함께 있으면 그 스크립트에 있다', () => {
     const missing = [];
     for (const f of DOCS) {
@@ -94,7 +95,7 @@ describe('TESTING 「문서 계약 시험」: 키트 문서가 가리키는 스�
   });
 });
 
-describe('TESTING 「문서 계약 시험」: 키트 문서가 가리키는 설정 키와 스크립트', { skip: SKIP }, () => {
+describe('문서 계약: 키트 문서가 가리키는 설정 키와 스크립트', { skip: SKIP }, () => {
   it('APPLY_GUIDE 「개인용과 회사용」 표의 첫 칸 (키)는 kit-setup.js나 kitProfile.js에 있다', () => {
     const keys = [...GUIDE_TEXT.matchAll(/^\| [^|]*\(`([a-zA-Z]+)`[^|]*\) \|/gm)].map((m) => m[1]);
     // work-git 묶음의 install.md에 있는 커밋 검사 행은 그 묶음이 원본에 없으면 표에 없다.
@@ -130,7 +131,7 @@ describe('TESTING 「문서 계약 시험」: 키트 문서가 가리키는 설�
   });
 });
 
-describe('TESTING 「문서 계약 시험」: 키트 문서 안의 「절 이름」 가리킴', { skip: SKIP }, () => {
+describe('문서 계약: 키트 문서 안의 「절 이름」 가리킴', { skip: SKIP }, () => {
   // 사용자 CLAUDE.md나 프로젝트 CLAUDE.md를 가리키는 「올릴 것」 같은 말과 섞이지 않게 docs/와 APPLY_GUIDE, BACKGROUND만 이름으로 받는다.
   const NAMES = new Map();
   for (const f of DOCS.filter((x) => x.includes(`${path.sep}docs${path.sep}`) || ['APPLY_GUIDE.md', 'BACKGROUND.md'].includes(path.basename(x)))) NAMES.set(path.basename(f, '.md'), f);
@@ -158,7 +159,7 @@ describe('TESTING 「문서 계약 시험」: 키트 문서 안의 「절 이름
   });
 });
 
-describe('TESTING 「문서 계약 시험」: 설정 조합과 절차 나열', { skip: SKIP }, () => {
+describe('문서 계약: 설정 조합과 절차 나열', { skip: SKIP }, () => {
   // 따로 바꾸는 키만 본다. 무엇을 묻는지는 profile 하나가 정하므로 그 판정이던 옛 키는 아래 첫 시험이 문서와 코드에서 막는다.
   const KEYS = ['retroWriteAllow', 'commitCheck'];
   const VALUES = ['block', 'off'];
@@ -233,7 +234,7 @@ describe('TESTING 「문서 계약 시험」: 설정 조합과 절차 나열', {
   });
 });
 
-describe('TESTING 「문서 계약 시험」: 원본에 내기', { skip: SKIP }, () => {
+describe('문서 계약: 원본에 내기', { skip: SKIP }, () => {
   it('RETRO의 키트 원본 고침 절이 source-of를 먼저 돌려 로컬 조각이면 설치본에서 고치고 원본에 내지 않는다고 적는다', () => {
     const lines = read(path.join(SUB, 'docs', 'RETRO.md')).split('\n');
     const i = lines.findIndex((l) => l.includes('`kitSourcePath`(키트 원본 작업 트리 경로'));

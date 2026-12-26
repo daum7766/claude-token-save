@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { totalGate, sections, undecidedState, pathTokens } from '../docHealth.js';
+import { totalGate, sections, undecidedState, pathTokens, analyzeRepo, compareMetrics, appendHistory, waitingState, producedByCode } from '../docHealth.js';
 
 const SCRIPTS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const METRICS = path.join(SCRIPTS, 'work-metrics.js');
@@ -139,8 +139,8 @@ describe('다 쓴 기록 후보', () => {
 
   it('결정 문서의 아직 안 정한 것 절에 줄이 남아 있으면 열린 칸이 없어도 후보가 아니다', () => {
     const e = makeEnv();
-    e.write('docs/plan/work/a-progress.md', '# 진행\n결정 문서 `docs/plan/decision.md`\n- [x] 끝\n');
-    e.write('docs/plan/decision.md', '# 결정\n## 아직 안 정한 것\n- 이름\n');
+    e.write('docs/plan/work/a-progress.md', '# 진행\n결정 문서 `docs/plan/decision.md` 「이름」 행\n- [x] 끝\n');
+    e.write('docs/plan/decision.md', '# 결정\n## 아직 안 정한 것\n- 이름: 정할 것\n');
     e.commit();
     const j = e.health();
     assert.deepEqual(finishedPaths(j), []);
@@ -176,11 +176,29 @@ describe('멈춘 진행 기록', () => {
     assert.deepEqual(stalledPaths(e.health()), ['docs/plan/work/a-progress.md']);
   });
 
-  it('기다림 줄이 있으면 오래돼도 멈춘 기록으로 잡지 않는다', () => {
+  it('기다림 줄에 아직 안 온 날짜가 있으면 오래돼도 멈춘 기록으로 잡지 않는다', () => {
     const e = makeEnv();
-    e.write('docs/plan/work/a-progress.md', '# 진행\n- [ ] 할 일\n기다림: 사용자 답\n');
+    e.write('docs/plan/work/a-progress.md', '# 진행\n- [ ] 할 일\n기다림: 2099-01-01 출시 뒤 채점\n');
     e.commit(true);
     assert.deepEqual(stalledPaths(e.health()), []);
+  });
+
+  it('기다림 줄에 날짜가 없거나 지났으면 오래 안 바뀐 기록은 멈춘 기록으로 잡힌다', () => {
+    const e = makeEnv();
+    e.write('docs/plan/work/a-progress.md', '# 진행\n- [ ] 할 일\n기다림: 사용자 답\n');
+    e.write('docs/plan/work/b-progress.md', '# 진행\n- [ ] 끝 보고. 기다림: 2020-01-02 출시 2주 뒤.\n');
+    e.commit(true);
+    assert.deepEqual(stalledPaths(e.health()).sort(), ['docs/plan/work/a-progress.md', 'docs/plan/work/b-progress.md']);
+  });
+
+  it('열린 칸이 없어도 정본이 가리켜 다 쓴 기록 후보가 못 된 오래된 진행 기록은 까닭과 함께 잡힌다', () => {
+    const e = makeEnv();
+    e.write('docs/plan/work/a-progress.md', '# 진행\n- [x] 끝\n');
+    e.write('docs/plan/a.md', '진행은 `docs/plan/work/a-progress.md`\n');
+    e.commit(true);
+    const s = e.health().repos[0].stalled;
+    assert.deepEqual(s.map((w) => w.path), ['docs/plan/work/a-progress.md']);
+    assert.match(s[0].why, /정본이 가리킴/);
   });
 
   it('방금 바뀐 진행 기록은 열린 칸이 있어도 멈춘 기록이 아니다', () => {
@@ -269,6 +287,7 @@ describe('고침 기록의 없는 파일', () => {
     assert.deepEqual(j.staleFixes.files.map((x) => [x.file, x.roots, x.wheres]), [['docs/gone.md', 1, 2], ['~/.claude/rules/old.md', 1, 0]]);
     assert.equal(j.staleFixes.lines, 4);
     assert.equal(j.counts['고침 기록의 없는 파일'], 2);
+    assert.equal(j.total, Object.values(j.counts).reduce((a, b) => a + b, 0) - 2, '줄일 수 없는 옛 기록은 합계에서 뺀다');
     assert.equal(fs.readFileSync(path.join(e.records, 'fixes.tsv'), 'utf8'), before, '기록은 고치지 않는다');
   });
 
@@ -292,6 +311,13 @@ describe('고침 기록의 없는 파일', () => {
     assert.equal(staleFixTargets(rows, { claudeDir: '/c', exists: here, kitDir: '/kit' }).lines, 0);
   });
 
+  it('진행 기록과 임시 자리를 가리킨 줄은 지워도 숫자가 늘지 않게 없는 파일 셈에서 뺀다', async () => {
+    const { staleFixTargets } = await import(new URL('../docHealth.js', import.meta.url).href);
+    const rows = ['docs/plan/work/a.md#절', 'docs/x-progress.md#절', '_temp/m/a.html', 'docs/_temp/y.md', '/private/tmp/claude-501/p/s/scratchpad/b.md', 'docs/real.md#절'].map((where) => ({ project: '/p', where, root: '' }));
+    const r = staleFixTargets(rows, { claudeDir: '/c', exists: () => false, tempDirs: ['_temp', 'docs/_temp'] });
+    assert.deepEqual(r.files.map((x) => x.file), ['docs/real.md']);
+  });
+
   it('고침 기록이 없으면 0이다', () => {
     const j = makeEnv().health();
     assert.deepEqual(j.staleFixes, { files: [], lines: 0, moved: [], movedLines: 0, gone: [], goneLines: 0 });
@@ -304,6 +330,14 @@ describe('끊긴 경로', () => {
     e.write('docs/a.md', '있음 `docs/b.md`, 줄임 `sub/c.md`, 없음 `docs/nope.md`\n');
     e.write('docs/b.md', 'b\n');
     e.write('docs/sub/c.md', 'c\n');
+    e.commit();
+    assert.deepEqual(e.health().repos[0].broken.map((b) => b.ref), ['docs/nope.md']);
+  });
+
+  it('자리표시자를 쓴 이름 꼴 예시와 홈 아래 점 폴더의 설정 경로는 끊긴 경로로 세지 않는다', () => {
+    const e = makeEnv();
+    e.write('docs/a.md', '꼴 `docs/decisions/NNNN-짧은-이름.md`, 설정 `~/.someapp/rules.json`, 없음 `docs/nope.md`\n');
+    e.write('docs/decisions/0001-x.md', 'x\n');
     e.commit();
     assert.deepEqual(e.health().repos[0].broken.map((b) => b.ref), ['docs/nope.md']);
   });
@@ -325,6 +359,29 @@ describe('끊긴 경로', () => {
     assert.deepEqual(e.health().repos[0].broken.map((b) => b.ref), ['docs/b.md 「옮긴 절」']);
   });
 
+  it('같은 줄에 (만들 파일) 표시가 있는 계획 경로는 세지 않고, 표시 없는 옮겨진 파일 링크는 계속 잡는다', () => {
+    const e = makeEnv();
+    e.write('docs/a.md', [
+      '계획 `docs/plan/new1.md`(만들 파일, 설명)',
+      '계획 `docs/plan/new2.md`는 만들 파일이다',
+      '옮겨진 `docs/plan/moved.md`',
+      '표시가 다른 줄에 있음 `docs/plan/other.md`',
+      '(만들 파일) 아닌 다른 줄',
+    ].join('\n') + '\n');
+    e.commit();
+    assert.deepEqual(e.health().repos[0].broken.map((b) => b.ref), ['docs/plan/moved.md', 'docs/plan/other.md']);
+  });
+
+  it('git이 무시하는 경로는 끊긴 경로가 아니라 「git 밖을 가리킴」으로만 센다', () => {
+    const e = makeEnv();
+    e.write('.gitignore', 'scratch/\n');
+    e.write('docs/a.md', '본 폴더 `docs/scratch/x.md`, 지워진 `docs/gone.md`\n');
+    e.commit();
+    const r = e.health().repos[0];
+    assert.deepEqual(r.broken.map((b) => b.ref), ['docs/gone.md']);
+    assert.ok(r.outside.some((o) => o.ref === 'docs/scratch/x.md'));
+  });
+
   it('작업 기록이 가리키는 없는 경로는 끊긴 경로로 세지 않는다', () => {
     const e = makeEnv();
     e.write('docs/plan/work/a-progress.md', '`docs/nope.md`\n');
@@ -334,12 +391,30 @@ describe('끊긴 경로', () => {
 
   it('정본이 git이 무시하는 폴더 안 경로를 가리키면 그 줄이 잡힌다', () => {
     const e = makeEnv();
-    e.write('.gitignore', '_temp/\n');
-    e.write('docs/a.md', '표는 `docs/_temp/audit/result.md`에 있다.\n');
+    e.write('.gitignore', 'scratch/\n');
+    e.write('docs/a.md', '표는 `docs/scratch/audit/result.md`에 있다.\n');
     e.commit();
     const out = e.health().repos[0].outside;
     assert.equal(out.length, 1);
-    assert.equal(out[0].ref, 'docs/_temp/audit/result.md');
+    assert.equal(out[0].ref, 'docs/scratch/audit/result.md');
+  });
+
+  it('저장소 맨 위 기준으로는 무시되는 자리여도 문서 폴더 기준으로 git이 보는 파일이 있으면 git 밖으로 세지 않는다', () => {
+    const e = makeEnv();
+    e.write('.gitignore', '/styles/\n');
+    e.write('styles/other.txt', 'x\n');
+    e.write('docs/part/C.md', '꼴은 `styles/README.md`\n');
+    e.write('docs/part/styles/README.md', 'r\n');
+    e.commit();
+    assert.deepEqual(e.health().repos[0].outside, []);
+  });
+
+  it('첫 마디가 어느 기준 폴더에도 없는 상대 경로와 경로가 아닌 글은 모두 무시하는 저장소에서도 git 밖으로 세지 않는다', () => {
+    const e = makeEnv();
+    e.write('.gitignore', '/*\n!/docs/\n!/.gitignore\n');
+    e.write('docs/a.md', '프로젝트의 `.claude/settings.json`, 고를 때 `A/B/C`, 스킬 폴더의 `scripts/run.js`\n');
+    e.commit();
+    assert.deepEqual(e.health().repos[0].outside, []);
   });
 
   it('git이 보는 파일만 가리키는 정본은 git 밖을 가리키는 줄에 잡히지 않는다', () => {
@@ -401,6 +476,15 @@ describe('메모리 점검', () => {
     assert.deepEqual(m.unlisted, ['bad.md']);
     assert.deepEqual(m.expired.map((x) => x.file), ['bad.md']);
     assert.ok(m.index.lines >= 2 && m.index.bytes > 0);
+  });
+
+  it('본문의 「규칙은 고칠 수 있음」 같은 문장은 규칙 자리 표시로 세지 않고 경로나 백틱 파일 이름이 뒤따를 때만 센다', () => {
+    const { e, mem, put } = setupMemory();
+    put('MEMORY.md', '- [문장](prose.md) 설명\n- [경로](path.md) 설명\n- [백틱](tick.md) 설명\n');
+    put('prose.md', '규칙은 고칠 수 있음\n');
+    put('path.md', '(규칙은 docs/rule.md)\n');
+    put('tick.md', '(규칙은 `RULE.md`)\n');
+    assert.deepEqual(run(e, mem).noRuleMark, ['prose.md']);
   });
 
   it('문서 자리 없음 표시가 있는 파일은 규칙 자리 표시 없음에 잡히지 않는다', () => {
@@ -529,5 +613,210 @@ describe('회고 합계 문턱', () => {
     it('--health가 숫자가 아니면 거절한다', () => {
       assert.equal(setup().mark(['--health', 'x']).status, 1);
     });
+  });
+});
+
+describe('점검의 헛후보 줄이기', () => {
+  it('진행 기록이 결정 문서의 한 행만 가리키면 그 행과 상관없는 미정 줄은 기록을 막지 않는다', () => {
+    const e = makeEnv();
+    e.write('docs/plan/work/a-progress.md', '# 진행\n결정 문서 `docs/plan/decision.md` 「가격」 행\n- [x] 끝\n');
+    e.write('docs/plan/decision.md', '# 결정\n## 아직 안 정한 것\n- 알림 소리(대표 구상): 나중에\n');
+    e.commit();
+    const j = e.health();
+    assert.deepEqual(finishedPaths(j), ['docs/plan/work/a-progress.md']);
+    assert.equal(j.repos[0].workItems[0].blockedByUndecided, false);
+  });
+
+  it('다 쓴 기록 후보 줄에 그 기록 이름을 가리키는 코드 파일의 줄 수를 함께 찍는다', () => {
+    const e = makeEnv();
+    e.write('docs/plan/work/sample-task.md', '# 진행\n- [x] 끝\n');
+    e.write('src/a.ts', '// 작업 문서 sample-task 참고\nconst x = 1;\n// sample-task 두 번째\n');
+    e.write('src/b.ts', 'const y = 2;\n');
+    e.commit();
+    const j = e.health();
+    assert.deepEqual(finishedPaths(j), ['docs/plan/work/sample-task.md']);
+    assert.equal(j.repos[0].finished[0].codeRefs, 2);
+  });
+
+  it('기다림 줄이 있는 작업 기록은 열린 칸이 없어도 다 쓴 기록 후보에 오르지 않는다', () => {
+    const e = makeEnv();
+    e.write('docs/plan/work/w-progress.md', '# 진행\n기다림: 대표 답\n- [x] 끝\n');
+    e.commit();
+    assert.deepEqual(finishedPaths(e.health()), []);
+  });
+
+  it('프로젝트 설정의 작업 문서 자리에서 work-doc 표시가 있는 문서를 작업 기록으로 본다', () => {
+    const e = makeEnv();
+    e.write('.claude/work-docs.json', '{"workDir":"docs/plan"}');
+    e.write('docs/plan/job.md', '# job\n<!-- work-doc -->\n- [x] 끝\n');
+    e.write('docs/plan/PLAN.md', '# 기획\n- [ ] 열린 칸\n');
+    e.commit();
+    const j = e.health();
+    assert.deepEqual(j.repos[0].workItems.map((w) => w.path), ['docs/plan/job.md']);
+    assert.deepEqual(finishedPaths(j), ['docs/plan/job.md']);
+  });
+
+  it('설정이 없으면 plan/work 밖의 work-doc 표시 문서를 작업 기록으로 보지 않는다', () => {
+    const e = makeEnv();
+    e.write('docs/plan/job.md', '# job\n<!-- work-doc -->\n- [x] 끝\n');
+    e.commit();
+    assert.deepEqual(e.health().repos[0].workItems, []);
+  });
+
+  it('위키 링크 꼴로 작업 기록을 가리키는 정본 줄도 가리킴으로 센다', () => {
+    const e = makeEnv();
+    e.write('docs/plan/work/audit-progress.md', '# 진행\n- [x] 끝\n');
+    e.write('docs/a.md', '결과는 [[plan/work/audit-progress]] 에 있다\n');
+    e.commit();
+    const j = e.health();
+    assert.equal(j.repos[0].workItems[0].refs, 1);
+    assert.deepEqual(finishedPaths(j), []);
+  });
+
+  it('캐시와 임시 출력 폴더를 설명하는 줄은 git 밖 가리킴으로 세지 않고 다른 git 밖 경로는 센다', () => {
+    const e = makeEnv();
+    e.write('.gitignore', '_temp/\n.cache/\ndocs/scratch/\n');
+    e.write('docs/a.md', '캐시 `.cache/x/a.json`, 임시 `docs/_temp/y/z.md`, 산출 `docs/scratch/report.md`\n');
+    e.commit();
+    for (const d of ['.cache/x', 'docs/_temp/y', 'docs/scratch']) fs.mkdirSync(path.join(e.repo, d), { recursive: true });
+    const refs = e.health().repos[0].outside.map((o) => o.ref);
+    assert.deepEqual(refs, ['docs/scratch/report.md']);
+  });
+
+  it('메모리 어긋남 의심은 가리킨 절이 메모리보다 새로 고쳐졌을 때만 잡고 다른 절의 고침은 잡지 않는다', () => {
+    const e = makeEnv();
+    e.write('docs/rule.md', '# 규칙\n## 가\n가 본문\n## 나\n나 본문\n');
+    e.commit(true);
+    e.write('docs/rule.md', '# 규칙\n## 가\n가 본문 고침\n## 나\n나 본문\n');
+    e.commit();
+    const mem = path.join(e.root, 'memory');
+    fs.mkdirSync(mem);
+    fs.writeFileSync(path.join(mem, 'MEMORY.md'), '- [나](b.md) 설명\n- [가](a.md) 설명\n');
+    fs.writeFileSync(path.join(mem, 'a.md'), '규칙은 `docs/rule.md` 「가」에 있다\n');
+    fs.writeFileSync(path.join(mem, 'b.md'), '규칙은 `docs/rule.md` 「나」에 있다\n');
+    const old = new Date('2021-01-01');
+    for (const f of ['a.md', 'b.md']) fs.utimesSync(path.join(mem, f), old, old);
+    const m = e.health(['--memory', mem]).memories[0];
+    assert.deepEqual(m.mismatch.map((x) => x.file), ['a.md']);
+  });
+
+  it('절 번호(§N)로 가리킨 규칙도 그 번호 절이 고쳐졌을 때만 어긋남 의심으로 잡는다', () => {
+    const e = makeEnv();
+    e.write('docs/rule.md', '# 규칙\n## 1. 가\n가 본문\n## 2. 나\n나 본문\n');
+    e.commit(true);
+    e.write('docs/rule.md', '# 규칙\n## 1. 가\n가 본문 고침\n## 2. 나\n나 본문\n');
+    e.commit();
+    const mem = path.join(e.root, 'memory');
+    fs.mkdirSync(mem);
+    fs.writeFileSync(path.join(mem, 'MEMORY.md'), '- [일](a.md) 설명\n- [이](b.md) 설명\n');
+    fs.writeFileSync(path.join(mem, 'a.md'), '규칙은 `docs/rule.md` §1에 있다\n');
+    fs.writeFileSync(path.join(mem, 'b.md'), '규칙은 `docs/rule.md` §2에 있다\n');
+    const old = new Date('2021-01-01');
+    for (const f of ['a.md', 'b.md']) fs.utimesSync(path.join(mem, f), old, old);
+    assert.deepEqual(e.health(['--memory', mem]).memories[0].mismatch.map((x) => x.file), ['a.md']);
+  });
+});
+
+// 점검마다 되풀이되던 헛잡음 꼴과, 같은 셈이 계속 잡아야 하는 진짜 꼴을 함께 둔다.
+function plainRepo(files) {
+  const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'doc-health-noise-')));
+  roots.push(repo);
+  git(repo, ['init', '-q', '-b', 'main']);
+  for (const [f, t] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true }); fs.writeFileSync(path.join(repo, f), t); }
+  git(repo, ['add', '-A']);
+  git(repo, ['commit', '-q', '-m', 'x']);
+  return repo;
+}
+const brokenOf = (repo) => analyzeRepo(repo).broken.map((b) => `${b.doc}:${b.line} ${b.ref}`).sort();
+
+describe('문서 상태 점검의 헛잡음과 진짜', () => {
+  it('결정 문서 표지는 줄에 표지만 있을 때만 받고 본문이 표지를 말한 문서와 변경 기록은 부푼 문서 대상이 아니다', () => {
+    const big = '가'.repeat(30000);
+    const repo = plainRepo({
+      'docs/plan/real.md': `<!-- decision-doc -->\n# 결정\n${big}\n`,
+      'docs/TEST_SCENARIOS.md': `# 시나리오\n- 훅은 \`<!-- decision-doc -->\` 표시가 든 결정 문서를 본다\n${big}\n`,
+      'CHANGES.md': `# 변경\n- 큰 결정 문서(머리 \`<!-- decision-doc -->\`)의 행\n${big}\n`,
+    });
+    assert.deepEqual(analyzeRepo(repo).bloated.map((b) => b.path), ['docs/plan/real.md']);
+  });
+
+  it('시험 참조 파일::이름은 파일과 이름이 있으면 지나가고 이름이 그 파일에 없을 때만 끊긴 경로로 잡는다', () => {
+    const repo = plainRepo({
+      'tests/test_sample.py': 'def test_the_row_shows_the_total():\n    pass\ndef test_한글_이름도_찾는다():\n    pass\n',
+      'tests/NUMBERS.md': [
+        '| \`tests/test_sample.py::test_the_row_shows_the_total\` |',
+        '| \`tests/test_sample.py::test_한글_이름도_찾는다\` |',
+        '| \`tests/test_sample.py::test_the_header_has_the_title\` |',
+      ].join('\n') + '\n',
+    });
+    assert.deepEqual(brokenOf(repo), ['tests/NUMBERS.md:3 tests/test_sample.py::test_the_header_has_the_title']);
+  });
+
+  it('코드가 만드는 자리, 실행 기록, 있으면을 묻는 줄, 만들 경로는 끊긴 경로가 아니고 그 밖의 없는 파일은 끊긴 경로다', () => {
+    const repo = plainRepo({
+      'tools/export.cjs': "fs.writeFileSync(path.join(out, 'bundles', 'omitted.json'), '');\n",
+      'bundles/a.md': 'x\n',
+      'docs/guide.md': [
+        '뺀 묶음은 \`bundles/omitted.json\`에 남긴다.',
+        '못 그린 까닭은 \`docs/records/render.log\`에 남는다.',
+        '이름이 \`docs/commands/retro.md\`, 켜진 플러그인에 이미 있으면 다른 이름을 고른다.',
+        '\`docs/items/sample.md\`를 만든다.',
+        '없는 문서 \`docs/missing-doc.md\`',
+        '없는 묶음 \`bundles/gone.md\`',
+      ].join('\n') + '\n',
+    });
+    assert.deepEqual(brokenOf(repo), ['docs/guide.md:5 docs/missing-doc.md', 'docs/guide.md:6 bundles/gone.md']);
+  });
+
+  it('줄임표로 줄인 절 이름은 조각이 모두 있으면 있는 절이고 없는 절 이름은 계속 잡힌다', () => {
+    const repo = plainRepo({
+      'docs/PROPOSALS.md': '# 제안\n### 문서 구조: /home/u/proj/docs/sample\n',
+      'docs/plan/a.md': '안은 \`docs/PROPOSALS.md\` 「문서 구조: …/docs/sample」 항목.\n그리고 \`docs/PROPOSALS.md\` 「자체 발전 확인」.\n',
+    });
+    assert.deepEqual(brokenOf(repo), ['docs/plan/a.md:2 docs/PROPOSALS.md 「자체 발전 확인」']);
+  });
+
+  it('로컬 설정 파일과 실행 상태 폴더를 설명하는 줄은 git 밖 가리킴이 아니고 git이 무시하는 다른 파일은 계속 잡힌다', () => {
+    const repo = plainRepo({
+      '.gitignore': '.claude/settings.local.json\nlogs/\nsecret/\n',
+      '.claude/settings.json': '{}\n',
+      'logs/.keep': '',
+      'secret/.keep': '',
+      'docs/a.md': '읽는 순서는 \`.claude/settings.local.json\`, 상태는 \`logs/bot.status.json\`, 정본은 \`secret/rules.md\`\n',
+    });
+    fs.writeFileSync(path.join(repo, 'logs', 'bot.status.json'), '{}');
+    fs.writeFileSync(path.join(repo, 'secret', 'rules.md'), 'x');
+    fs.writeFileSync(path.join(repo, '.claude', 'settings.local.json'), '{}');
+    assert.deepEqual(analyzeRepo(repo).outside.map((o) => o.ref), ['secret/rules.md']);
+  });
+
+  it('늘어난 지표는 이번 값을 다시 기록할 몫으로 돌려 다음 점검은 이번 값과 견주고 워크트리 경로 지표는 견주지도 기록하지도 않는다', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'doc-health-hist-'));
+    roots.push(dir);
+    const hist = path.join(dir, 'h.tsv');
+    appendHistory(hist, [['t0', '지표', '문서 줄 수 /p', 100, ''], ['t0', '지표', '문서 줄 수 /p/.claude/worktrees/x', 5, '']]);
+    assert.ok(!fs.readFileSync(hist, 'utf8').includes('worktrees'));
+    const first = compareMetrics({ '문서 줄 수 /p': 150, '문서 줄 수 /p/.claude/worktrees/y': 9 }, hist);
+    assert.deepEqual(first.rose.map((r) => r.key), ['문서 줄 수 /p']);
+    assert.deepEqual(first.fresh, [{ key: '문서 줄 수 /p', value: 150, again: true }]);
+    appendHistory(hist, first.fresh.map((f) => ['t1', '지표', f.key, f.value, '']));
+    assert.deepEqual(compareMetrics({ '문서 줄 수 /p': 150 }, hist).rose, []);
+  });
+});
+
+describe('기다림 줄과 코드가 만드는 경로', () => {
+  const now = Date.parse('2026-12-13T00:00:00Z');
+  it('기다림은 줄 머리가 아니어도 굵은 글씨, 표, 인용, 앞 낱말 뒤에서 읽는다', () => {
+    for (const l of ['**기다림**: 대표 답', '확정 기다림: 묶음', '| 기다림: x |', '> 기다림: x', '- [ ] 남은 칸 기다림: x']) assert.equal(waitingState(l, now), 'open', l);
+    assert.equal(waitingState('기다는 중', now), false);
+  });
+  it('연도 없는 날짜가 지금 달보다 여섯 달 넘게 앞이면 내년으로 읽는다', () => {
+    assert.equal(waitingState('기다림: 1-5 운영 반영', now), 'dated');
+    assert.equal(waitingState('기다림: 12-1 운영 반영', now), 'open');
+  });
+  it('~/ 경로는 홈에서 따라가 코드의 ~ 글자로 맞추지 않는다', () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'dh-tilde-'));
+    fs.writeFileSync(path.join(repo, 'a.js'), "const h = p.replace('~', home);\n");
+    assert.equal(producedByCode(repo, '~/.claude/docs/NOPE_xyz.md'), false);
   });
 });

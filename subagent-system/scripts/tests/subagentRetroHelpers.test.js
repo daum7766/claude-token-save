@@ -28,6 +28,7 @@ import {
   parseCost,
   parseCorrections,
   summarize,
+  foldNumbered,
   downCandidates,
   upCandidates,
   isTrivial,
@@ -82,9 +83,19 @@ import {
   retrialPlan,
   undecidedRuns,
   undecidedKey,
+  idleTrials,
+  IDLE_RETROS,
+  IDLE_MIN_AGENTS,
   RETRIAL_START,
   COST_SIMILAR_RATIO,
   costFailHistory,
+  modelShift,
+  pairQueue,
+  parsePairs,
+  SHIFT_MIN_RUNS,
+  SHIFT_DAYS,
+  PAIR_MIN_RUNS,
+  PAIR_NEED,
   sameModelLower,
 } from '../subagentRetroHelpers.js';
 
@@ -214,6 +225,23 @@ describe('summarize', () => {
     assert.deepEqual(s.costOnly.map((c) => c.agentId), ['a2']);
     const s2 = summarize(parsed.target.slice(0, 1), costMap, new Map(), { all: parsed.all.slice(0, 1) });
     assert.deepEqual(s2.costOnly.map((c) => c.agentId).sort(), ['a2', 'zz']);
+  });
+});
+
+// 왜: 번호만 다른 이름이 회고 표를 줄마다 늘려 읽는 양이 컸다
+describe('foldNumbered', () => {
+  const row = (def, kind, count, costSum, avgSeconds, secN = count) => ({ def, kind, count, ok: count, redo: 0, up: 0, corrections: 0, costSum, paired: count, costKnown: count, costUnknown: 0, costAvg: costSum / count, secSum: avgSeconds * secN, secN, avgSeconds });
+  it('표에 없고 끝 번호만 다른 행을 정의마다 한 줄로 합친다', () => {
+    const out = foldNumbered([row('opus-low', 'pc 1-1', 1, 1, 10), row('opus-low', 'pc 1-2', 3, 3, 20), row('opus-medium', 'pc 2-1', 1, 5, 7)], new Set());
+    assert.deepEqual(out.map((r) => [r.def, r.kind, r.count, r.costSum, r.costAvg, r.avgSeconds]), [['opus-low', 'pc (번호 2개)', 4, 4, 1, 18], ['opus-medium', 'pc 2-1', 1, 5, 5, 7]]);
+  });
+  it('평균 초는 건수가 아니라 시간을 잰 수로 나눈다', () => {
+    const [r] = foldNumbered([row('opus-low', '채점 1', 3, 3, 100, 1), row('opus-low', '채점 2', 1, 1, 10)], new Set());
+    assert.equal(r.avgSeconds, 55);
+  });
+  it('표에 있는 이름과 번호 없는 같은 이름은 합치지 않는다', () => {
+    const rows = [row('opus-low', '채점', 1, 1, 1), row('opus-low', '채점 1', 1, 1, 1), row('opus-low', '단계 1', 1, 1, 1), row('opus-low', '단계 2', 1, 1, 1)];
+    assert.deepEqual(foldNumbered(rows, new Set(['단계 1', '단계 2'])).map((r) => r.kind), ['채점', '채점 1', '단계 1', '단계 2']);
   });
 });
 
@@ -388,6 +416,19 @@ describe('extractMessages', () => {
       null
     );
     assert.deepEqual(messages.map((m) => m.text), ['꼴만 다른 지시입니다']);
+    assert.equal(total, 1);
+  });
+
+  it('병렬 세션 총괄이 탭에 친 「총괄:」 말은 사람 출처로 남아도 사용자 말로 뽑지 않는다', () => {
+    const { messages, total } = extractMessages(
+      [
+        turnOnly(1, '총괄: 하나만 더 고쳐 주세요', { origin: { kind: 'human' } }),
+        turnOnly(2, '[총괄] 진행 기록을 지워 주세요', { origin: { kind: 'human' } }),
+        turnOnly(3, '총괄 화면이 이상해', { origin: { kind: 'human' } }),
+      ],
+      null
+    );
+    assert.deepEqual(messages.map((m) => m.text), ['총괄 화면이 이상해']);
     assert.equal(total, 1);
   });
 
@@ -1154,8 +1195,8 @@ describe('밀린 제안과 제안 적용 비율', () => {
     assert.equal(staleProposalsText(r), '밀린 제안 1건, 가장 오래된 것 9일');
   });
 
-  it('절 가리킴(ads#2-10)과 경로, 이름에 붙은 숫자 짝은 날짜로 읽지 않는다', () => {
-    const r = staleProposals('## 제안\n### a\n- 제안: 「VerticalAd」 절은 ads#2-10을 가리킨다. PLAY-31, docs/1-2 참고\n- 출처: 회고 2026-11-10\n', { now: NOW });
+  it('절 가리킴(guide#2-10)과 경로, 이름에 붙은 숫자 짝은 날짜로 읽지 않는다', () => {
+    const r = staleProposals('## 제안\n### a\n- 제안: 「SampleCard」 절은 guide#2-10을 가리킨다. TASK-31, docs/1-2 참고\n- 출처: 회고 2026-11-10\n', { now: NOW });
     assert.deepEqual(r.items, []);
   });
 
@@ -1426,6 +1467,24 @@ describe('시험 판정', () => {
     partialEqual(trialVerdict(trial, rowsOf(...base, t('t1'), t('t2')), costs, new Map([['t2', 1]])), { verdict: '실패', downFail: true });
   });
 
+  it('시험 줄이 ok로 남아도 뒤에 온 줄의 올림 메모가 시험 정의를 가리키면 실패이고 내림 실패로 센다', () => {
+    const resend = (def) => row('2026-10-12', 'sonnet-medium', '번역', 3, 'ok', `r1 표에서 찾음 올림: ${def} 결과가 절반만 맞음`);
+    partialEqual(trialVerdict(trial, rowsOf(...base, t('t1'), t('t2'), resend('haiku-high')), costs), { verdict: '실패', downFail: true });
+    const other = trialVerdict(trial, rowsOf(...base, t('t1'), resend('haiku-low')), costs);
+    partialEqual(other, { verdict: '모으는 중', downFail: false });
+  });
+
+  it('올림 까닭에 시험 정의가 지나가는 말로 나와도 맨 앞에 적은 정의가 아니면 실패로 세지 않는다', () => {
+    const resend = row('2026-10-12', 'opus-low', '번역', 3, 'ok', 'r1 표에서 찾음 올림: sonnet-medium이 놓침(haiku-high 때는 됐음)');
+    partialEqual(trialVerdict(trial, rowsOf(...base, t('t1'), resend), costs), { verdict: '모으는 중', downFail: false });
+  });
+
+  it('메인이 같은 실무자의 줄을 더해도 훅 줄의 올림이 남아 실패로 센다', () => {
+    const hook = row('2026-10-12', 'sonnet-medium', '번역', 3, 'ok', 'r1 표에서 찾음 올림: haiku-high 실패');
+    const main = row('2026-10-12', 'sonnet-medium', '번역', 3, 'ok', 'r1 모자람(범위) 있음');
+    partialEqual(trialVerdict(trial, rowsOf(...base, t('t1'), t('t2'), hook, main), costs), { verdict: '실패', downFail: true });
+  });
+
   it('재지시가 섞이면 지시문 탓이라 판정 불가이고 내림 실패로 세지 않는다', () => {
     const v = trialVerdict(trial, rowsOf(...base, t('t1', '재지시'), t('t1'), t('t2')), costs);
     partialEqual(v, { verdict: '판정 불가', downFail: false });
@@ -1440,6 +1499,15 @@ describe('시험 판정', () => {
     const lines = rowsOf(...base, t('t1'), t('t2'));
     partialEqual(trialVerdict(trial, lines, cost([['b1', 0.04], ['t1', 0.01]])), { verdict: '판정 불가', reason: '시험 2건 가운데 비용을 아는 건이 1건' });
     partialEqual(trialVerdict(trial, lines, cost([['t1', 0.01], ['t2', 0.01]])), { verdict: '판정 불가', reason: '원래 칸의 회고 구간 비용 없음' });
+  });
+
+  it('원래 칸이 구간 안에 기록이 없으면 앞 기록의 그 칸 마지막 5건으로 견준다', () => {
+    const before = rowsOf(...['o1', 'o2', 'o3', 'o4', 'o5', 'o6'].map((id) => row('2026-10-11', 'sonnet-low', '번역', 3, 'ok', id)));
+    const prices = cost([['o1', 9], ['o2', 0.04], ['o3', 0.04], ['o4', 0.04], ['o5', 0.04], ['o6', 0.04], ['t1', 0.01], ['t2', 0.01]]);
+    const v = trialVerdict(trial, rowsOf(t('t1'), t('t2')), prices, new Map(), before);
+    partialEqual(v, { verdict: '통과', baselineFrom: '앞 기록' });
+    assert.ok(Math.abs(v.baseline - 0.04) < 1e-9);
+    partialEqual(trialVerdict(trial, rowsOf(...base, t('t1'), t('t2')), cost([['b1', 0.01], ['b2', 0.01], ['t1', 0.01], ['t2', 0.01]]), new Map(), before), { baselineFrom: '구간' });
   });
 });
 
@@ -1682,6 +1750,13 @@ describe('최저선 다시 시험', () => {
     assert.equal(planOf(parsed, { costMap: same }).proposal, null, '모델이 같으면 간격을 기다린다');
   });
 
+  it('최저선 아래 정의가 아직 새 버전으로 돌지 않았어도 같은 모델의 다른 정의가 돌았으면 다시 시험을 제안한다', () => {
+    const parsed = parsedOf(at('haiku-high', '올림', 'old'), snapRow(0, CELL, FLOOR));
+    const cost = (def, model, date) => ({ cost: 0.01, seconds: 1, date, def, model, description: '' });
+    const costMap = new Map([['old', cost('haiku-high', 'claude-haiku-5-5', '2026-10-01')], ['new', cost('haiku-low', 'claude-haiku-5-6', '2026-10-12')]]);
+    partialEqual(planOf(parsed, { costMap }).proposal, { kind: '번역', modelChange: { from: 'claude-haiku-5-5', to: 'claude-haiku-5-6' } });
+  });
+
   it('모델 ID 꼬리([1m], 날짜)만 다르고 같은 모델이면 모델이 바뀐 것으로 보지 않고, 바뀌면 원래 ID로 보여 준다', () => {
     const parsed = parsedOf(at('haiku-high', '올림', 'old'), snapRow(0, CELL, FLOOR));
     const cost = (model, date) => ({ cost: 0.01, seconds: 1, date, def: 'haiku-high', model, description: '' });
@@ -1716,6 +1791,42 @@ describe('판정 불가가 이어진 시험 표시', () => {
   it('판정 불가로 지운 시험은 내림 실패로 세지 않는다', () => {
     const h = downFailHistory(parseUsage(usageText(...withCutoffs([snapRow(0, LOW, TRIAL), at('재지시', 'u1'), snapRow(1, LOW, TRIAL), at('재지시', 'u2'), snapRow(2, LOW)]))));
     assert.equal(h.get('번역')?.count ?? 0, 0);
+  });
+});
+
+describe('일이 오지 않아 굶는 시험 표시', () => {
+  const LOW = [['sonnet-low', '번역']];
+  const TRIAL = { trials: [['번역', 'haiku-high']] };
+  const work = (id, def = 'sonnet-low', kind = '번역') => row('2026-10-12', def, kind, 3, 'ok', id);
+  const snaps = (n) => Array.from({ length: n }, (_, i) => snapRow(i, LOW, TRIAL));
+  const idleOf = (...lines) => {
+    const parsed = parseUsage(usageText(...withCutoffs(lines)));
+    return idleTrials(parsed, [{ kind: '번역', def: 'haiku-high' }]).map((t) => ({ kind: t.kind, retros: t.retros, agents: t.agents }));
+  };
+
+  it('표시가 붙은 뒤 회고가 기한을 채우고 그 칸 일이 기준 아래면 일 없음으로 낸다(붙인 회고 뒤 지난 회고와 이번 회고를 합해 셈)', () => {
+    assert.equal(IDLE_RETROS, 4);
+    assert.equal(IDLE_MIN_AGENTS, 2);
+    assert.deepEqual(idleOf(...snaps(IDLE_RETROS), work('a1')), [{ kind: '번역', retros: IDLE_RETROS, agents: 1 }]);
+    assert.deepEqual(idleOf(...snaps(IDLE_RETROS)), [{ kind: '번역', retros: IDLE_RETROS, agents: 0 }]);
+  });
+
+  it('기한이 안 찼거나 일이 2명 이상 왔거나 표시가 이번 회고에 처음 붙었으면 내지 않는다', () => {
+    assert.deepEqual(idleOf(...snaps(IDLE_RETROS - 1), work('a1')), []);
+    assert.deepEqual(idleOf(...snaps(IDLE_RETROS), work('a1'), work('a2', 'haiku-high')), []);
+    assert.deepEqual(idleOf(snapRow(0, LOW), snapRow(1, LOW), snapRow(2, LOW), snapRow(3, LOW)), []);
+  });
+
+  it('오래된 표시도 가장 가까운 회고 구간만 본다(그 앞에 온 일은 세지 않고 구간 안에 온 일은 센다)', () => {
+    assert.equal(idleOf(work('old1'), work('old2'), ...snaps(IDLE_RETROS + 2)).length, 1);
+    assert.equal(idleOf(...snaps(2), work('a1'), work('a2'), ...snaps(IDLE_RETROS + 1)).length, 1);
+    assert.equal(idleOf(...snaps(IDLE_RETROS + 1), work('a1'), work('a2')).length, 0);
+  });
+
+  it('표시가 붙기 전에 온 일과 다른 일 종류의 일은 세지 않고, 중간에 표시가 지워졌다 다시 붙으면 다시 센다', () => {
+    const old = work('old');
+    assert.equal(idleOf(work('x1'), work('x2'), ...snaps(IDLE_RETROS), old.replace('번역', '교정')).length, 1);
+    assert.deepEqual(idleOf(snapRow(0, LOW, TRIAL), snapRow(1, LOW, TRIAL), snapRow(2, LOW), snapRow(3, LOW, TRIAL), snapRow(4, LOW, TRIAL)), []);
   });
 });
 
@@ -1930,17 +2041,12 @@ describe('extractSkillUses', () => {
 });
 
 import { agentIdOf, memoMarks, similarTags, mergedLabelRows } from '../subagentRetroHelpers.js';
-import { missingFiles } from './fixtures/installedLayout.js';
-
-// judgeFixes는 피드백 묶음의 fixLogHelpers.js에 있다. 그 묶음이 없는 설치에서는 읽지 않고 관련 시험을 건너뛴다.
-const NO_FIXLOG = missingFiles('subagent-system/scripts/fixLogHelpers.js');
-const { judgeFixes } = NO_FIXLOG ? {} : await import('../fixLogHelpers.js');
 
 describe('agentId 꼬리 떼기', () => {
   it('괄호 꼬리만 떼고 이름이 붙은 agentId는 그대로 둔다', () => {
-    assert.equal(agentIdOf('add4fa4fc4b15a337(이어서)'), 'add4fa4fc4b15a337');
-    assert.equal(agentIdOf('acab-qr-1d6679cb720078db'), 'acab-qr-1d6679cb720078db');
-    assert.equal(agentIdOf('acab-qr-1d6679cb720078db(이어서)'), 'acab-qr-1d6679cb720078db');
+    assert.equal(agentIdOf('a3333333333333333(이어서)'), 'a3333333333333333');
+    assert.equal(agentIdOf('aabc-one-1111111111111111'), 'aabc-one-1111111111111111');
+    assert.equal(agentIdOf('aabc-one-1111111111111111(이어서)'), 'aabc-one-1111111111111111');
     assert.equal(agentIdOf(null), null);
     assert.equal(agentIdOf('56회차'), null);
     assert.equal(agentIdOf('문서'), null);
@@ -1957,151 +2063,6 @@ describe('사용 기록 메모의 모자람과 개선 표시', () => {
     assert.deepEqual(memoMarks('a1 랜딩 성능 개선(이미지) 지연'), []);
     assert.deepEqual(memoMarks('a1 모자람(a)x: y'), []);
     assert.deepEqual(memoMarks('a1 이름개선(a): y'), []);
-  });
-});
-
-describe('judgeFixes 판정', { skip: NO_FIXLOG }, () => {
-  const T0 = '2026-10-20T00:00:00.000Z';
-  const fix = (over = {}) => ({ at: T0, project: '/p', scope: '프로젝트', signal: '정정', label: '태그', where: 'A.md#절', how: '문장', anchor: 5, memo: '', ...over });
-  let n = 0;
-  const use = (memo, over = {}) => ({ line: ++n, date: '2026-10-21', project: '/p', def: 'sonnet-low', kind: '일', result: 'ok', memo, agentId: memo.split(/\s+/)[0], ...over });
-  const cor = (session, time, over = {}) => ({ date: '2026-10-21', project: '/p', session, time, label: '태그', ...over });
-  const run = (o) => judgeFixes({ lineCount: 1000, ...o });
-  const classes = (r) => r.items.map((i) => `${i.cls} ${i.tag}`);
-
-  it('쌓임은 고침이 없는 태그에 서로 다른 에이전트 둘이 모자람을 달아야 하고 같은 에이전트의 두 줄은 아니다', () => {
-    const same = run({ usage: [use('a1 모자람(태그): x', { line: 1 }), use('a1 모자람(태그): y', { line: 2 })] });
-    assert.deepEqual(classes(same), []);
-    const two = run({ usage: [use('a1 모자람(태그): x', { line: 1 }), use('b2 모자람(태그): y', { line: 2 })] });
-    assert.deepEqual(classes(two), ['쌓임 태그']);
-    assert.equal(two.items[0].next, '문장 또는 체크리스트');
-  });
-
-  it('개선은 한 건이면 되고 다음 방식은 문장 또는 체크리스트다', () => {
-    const r = run({ usage: [use('a1 개선(태그): x', { line: 1 })] });
-    assert.deepEqual(classes(r), ['개선 태그']);
-    assert.equal(r.items[0].next, '문장 또는 체크리스트');
-  });
-
-  it('재발은 고친 뒤 사용 기록의 서로 다른 에이전트 둘이어야 하고 기준점 앞의 줄은 세지 않는다', () => {
-    const fixes = [fix({ anchor: 3 })];
-    const before = run({ fixes, usage: [use('a1 모자람(태그): x', { line: 2 }), use('b2 모자람(태그): y', { line: 3 }), use('c3 모자람(태그): z', { line: 4 })] });
-    assert.deepEqual(classes(before), []);
-    const after = run({ fixes, usage: [use('a1 모자람(태그): x', { line: 4 }), use('b2 모자람(태그): y', { line: 5 })] });
-    assert.deepEqual(classes(after), ['재발 태그']);
-    assert.equal(after.items[0].next, '스크립트 또는 훅');
-  });
-
-  it('재발은 정정 기록이면 고친 시각 뒤 같은 이름표 정정이 둘이면 같은 세션이어도 센다', () => {
-    const none = run({ fixes: [fix()], corrections: [cor('s1', '2026-10-21T00:00:00Z')] });
-    assert.deepEqual(classes(none), []);
-    const old = run({ fixes: [fix()], corrections: [cor('s1', '2026-10-19T00:00:00Z'), cor('s2', '2026-10-19T01:00:00Z')] });
-    assert.deepEqual(classes(old), []);
-    const same = run({ fixes: [fix()], corrections: [cor('s1', '2026-10-21T00:00:00Z'), cor('s1', '2026-10-22T00:00:00Z')] });
-    assert.deepEqual(classes(same), ['재발 태그']);
-    assert.equal(same.items[0].parts.find((p) => p.name === '정정').n, 2);
-    const two = run({ fixes: [fix()], corrections: [cor('s1', '2026-10-21T00:00:00Z'), cor('s2', '2026-10-22T00:00:00Z')] });
-    assert.deepEqual(classes(two), ['재발 태그']);
-  });
-
-  it('같은 뿌리의 다른 이름표 유지 줄은 앞 고침의 효과 측정을 닫지 않고, 그 이름표의 유지 앞 정정은 앞 고침의 재발로 세지 않는다', () => {
-    const R = '장치 없음: 한 뿌리';
-    const fixes = [fix({ label: '가', how: '스크립트', signal: '개선', root: R }), fix({ at: '2026-10-25T00:00:00.000Z', label: '나', signal: '재발', how: '유지', root: R, memo: '이번은 한 사건' })];
-    const closed = run({ fixes, corrections: [cor('s1', '2026-10-22T00:00:00Z', { label: '나' }), cor('s2', '2026-10-23T00:00:00Z', { label: '나' })] });
-    assert.deepEqual(classes(closed), [], '나의 유지가 이미 닫은 정정으로 가의 재발이 새로 생기면 안 된다');
-    assert.equal(closed.table[0].tag, '가(뿌리 장치 없음: 한 뿌리)', '묶음은 닫는 줄의 이름표가 아니라 효과를 재는 고침의 이름표로 뜬다');
-    assert.equal(closed.table[0].last.how, '스크립트');
-    const open = run({ fixes, corrections: [cor('s1', '2026-10-26T00:00:00Z', { label: '가' }), cor('s2', '2026-10-27T00:00:00Z', { label: '나' })] });
-    assert.deepEqual(classes(open), ['재발 가(뿌리 장치 없음: 한 뿌리)'], '가의 고침 뒤, 나의 유지 뒤 정정 둘은 재발이다');
-  });
-
-  it('유지로 닫은 뒤 정정이 둘 쌓이면 재발로 다시 띄우고 하나면 띄우지 않는다', () => {
-    const fixes = [fix(), fix({ at: '2026-10-22T00:00:00.000Z', signal: '재발', how: '유지', memo: '이번은 한 사건' })];
-    const one = run({ fixes, corrections: [cor('s1', '2026-10-23T00:00:00Z')] });
-    assert.deepEqual(classes(one), []);
-    const before = run({ fixes, corrections: [cor('s1', '2026-10-21T00:00:00Z'), cor('s1', '2026-10-21T05:00:00Z')] });
-    assert.deepEqual(classes(before), []);
-    const two = run({ fixes, corrections: [cor('s1', '2026-10-23T00:00:00Z'), cor('s1', '2026-10-24T00:00:00Z')] });
-    assert.deepEqual(classes(two), ['재발 태그']);
-    assert.equal(two.items[0].next, '스크립트 또는 훅');
-  });
-
-  it('다음 방식은 써 본 방식 전체로 고르고 다 쓰고도 재발하면 올리기다', () => {
-    const corrections = [cor('s1', '2026-10-30T00:00:00Z'), cor('s1', '2026-10-31T00:00:00Z')];
-    const nextOf = (fixes) => run({ fixes, corrections }).items[0].next;
-    const at = (day) => `2026-10-${day}T00:00:00.000Z`;
-    assert.equal(nextOf([fix({ how: '체크리스트' }), fix({ at: at(21), how: '문장' })]), '스크립트 또는 훅');
-    // 훅을 써 본 뒤 문장으로 닫았으면 훅을 다시 권하지 않고 바깥 자료 조사로 간다.
-    assert.equal(nextOf([fix({ how: '훅' }), fix({ at: at(21), how: '문장' })]), '바깥 자료 조사');
-    assert.equal(nextOf([fix({ how: '스크립트' }), fix({ at: at(21), how: '문장', memo: '바깥 자료 조사(관행 비교): 규칙 더함' })]), '올리기');
-    assert.equal(nextOf([fix({ how: '훅' }), fix({ at: at(21), how: '문장', memo: '[바깥 자료 조사] 규칙 더함' })]), '올리기');
-    // 계획으로 적은 말(괄호 없이 「바깥 자료 조사」)은 써 본 것으로 세지 않는다.
-    assert.equal(nextOf([fix({ how: '훅', memo: '다음 재발이면 바깥 자료 조사' })]), '바깥 자료 조사');
-  });
-
-  it('뿌리를 단 고침이 옛 줄보다 늦으면 옛 이름표 묶음은 세지 않고 뿌리 묶음으로만 판정한다', () => {
-    const corrections = [cor('s1', '2026-10-21T00:00:00Z'), cor('s2', '2026-10-22T00:00:00Z')];
-    const old = [fix()];
-    assert.deepEqual(classes(run({ fixes: old, corrections })), ['재발 태그']);
-    const closed = [...old, fix({ at: '2026-10-23T00:00:00.000Z', signal: '재발', how: '유지', root: '장치 없음: 갈래' })];
-    assert.deepEqual(classes(run({ fixes: closed, corrections })), []);
-    const later = [fix({ at: '2026-10-19T00:00:00.000Z', root: '장치 없음: 갈래' }), ...old];
-    // 정정은 이름표만 있어 한 묶음에만 센다: 그 앞에 가장 늦게 고친 뿌리 없는 옛 줄 묶음이다(두 묶음에 겹쳐 세던 것을 11-09에 고침).
-    assert.deepEqual(classes(run({ fixes: later, corrections })), ['재발 태그']);
-  });
-
-  it('물음, 유지, 되돌림으로 닫은 뒤에는 그 기록 뒤의 줄로 다시 판정한다', () => {
-    for (const how of ['물음', '유지', '되돌림']) {
-      const usage = [use('a1 모자람(태그): x', { line: 6 }), use('b2 모자람(태그): y', { line: 7 }), use('c3 모자람(태그): x', { line: 12 }), use('d4 모자람(태그): y', { line: 13 })];
-      const fixes = [fix({ how, anchor: 10 })];
-      assert.deepEqual(classes(run({ fixes, usage: usage.slice(0, 2) })), [], how);
-      assert.deepEqual(classes(run({ fixes, usage })), ['쌓임 태그'], how);
-    }
-  });
-
-  describe('나빠짐 의심', () => {
-    const bad = (i, over = {}) => use(`a${i} 모자람: x`, { result: 'ok', ...over });
-    const series = (count, badEvery, start) => Array.from({ length: count }, (_, i) => (badEvery && i % badEvery === 0 ? bad(start + i, { line: start + i }) : use(`z${start + i} ok`, { line: start + i })));
-    const worse = (r) => classes(r).filter((c) => c.startsWith('나빠짐'));
-    const f = (over = {}) => fix({ label: '고침', anchor: 50, ...over });
-
-    it('뒤 비율이 앞 비율의 1.5배를 넘으면 걸리고 정확히 1.5배면 걸리지 않는다', () => {
-      const lines = (preBad, postBad) => [...series(50, 0, 1).map((r, i) => (i < preBad ? bad(i, { line: r.line }) : r)), ...series(50, 0, 51).map((r, i) => (i < postBad ? bad(i + 100, { line: r.line }) : r))];
-      assert.deepEqual(worse(run({ fixes: [f()], usage: lines(10, 16) })), ['나빠짐 의심 고침']);
-      assert.deepEqual(worse(run({ fixes: [f()], usage: lines(10, 15) })), []);
-    });
-
-    it('뒤 줄이 30줄 미만이면 판정하지 않고 30줄이면 판정한다', () => {
-      const lines = (post) => [...series(50, 0, 1).map((r, i) => (i < 1 ? bad(i, { line: r.line }) : r)), ...series(post, 1, 51)];
-      assert.deepEqual(worse(run({ fixes: [f()], usage: lines(29) })), []);
-      assert.deepEqual(worse(run({ fixes: [f()], usage: lines(30) })), ['나빠짐 의심 고침']);
-    });
-
-    it('뒤가 50줄 미만이면 앞도 같은 줄 수만 견준다', () => {
-      const usage = [...series(40, 0, 1).map((r, i) => (i < 5 || i >= 37 ? bad(i, { line: r.line }) : r)), ...series(30, 0, 41).map((r, i) => (i < 6 ? bad(i + 100, { line: r.line }) : r))];
-      assert.deepEqual(worse(run({ fixes: [f({ anchor: 40 })], usage })), ['나빠짐 의심 고침']);
-    });
-
-    it('뒤쪽 나쁜 줄이 3건 미만이면 비율이 몇 배로 늘어도 걸리지 않는다', () => {
-      const lines = (postBad) => [...series(50, 0, 1), ...series(30, 0, 51).map((r, i) => (i < postBad ? bad(i + 100, { line: r.line }) : r))];
-      assert.deepEqual(worse(run({ fixes: [f()], usage: lines(2) })), []);
-      assert.deepEqual(worse(run({ fixes: [f()], usage: lines(3) })), ['나빠짐 의심 고침']);
-    });
-
-    it('다른 태그가 붙은 모자람은 세지 않고, 태그 없는 모자람과 고침 이름표와 같은 태그, 재지시는 센다', () => {
-      const post = (memo, over = {}) => [...series(50, 0, 1), ...series(30, 0, 51).map((r, i) => (i < 5 ? use(`b${i} ${memo}`, { line: r.line, result: 'ok', ...over }) : r))];
-      assert.deepEqual(worse(run({ fixes: [f()], usage: post('모자람(다른): x') })), []);
-      assert.deepEqual(worse(run({ fixes: [f()], usage: post('모자람(고침): x') })), ['나빠짐 의심 고침']);
-      assert.deepEqual(worse(run({ fixes: [f()], usage: post('모자람(다른,고침): x') })), ['나빠짐 의심 고침']);
-      assert.deepEqual(worse(run({ fixes: [f()], usage: post('ok', { result: '재지시' }) })), ['나빠짐 의심 고침']);
-    });
-
-    it('뒤 비율이 앞 비율보다 0.1 이상 늘어야 걸리고 0.1 미만이면 걸리지 않는다', () => {
-      const lines = (preBad, postBad) => [...series(50, 0, 1).map((r, i) => (i < preBad ? bad(i, { line: r.line }) : r)), ...series(50, 0, 51).map((r, i) => (i < postBad ? bad(i + 100, { line: r.line }) : r))];
-      assert.deepEqual(worse(run({ fixes: [f()], usage: lines(1, 4) })), [], '4/50 - 1/50 = 0.06');
-      assert.deepEqual(worse(run({ fixes: [f()], usage: lines(2, 8) })), ['나빠짐 의심 고침'], '8/50 - 2/50 = 0.12');
-      assert.deepEqual(worse(run({ fixes: [f()], usage: lines(0, 5) })), ['나빠짐 의심 고침'], '5/50 - 0 = 0.1');
-    });
   });
 });
 
@@ -2141,6 +2102,168 @@ describe('Fable 판정별 뜻', () => {
   });
 });
 
+describe('새 모델 버전 견주기', () => {
+  const cells = parseRoutingTable(table3('| **Sonnet** | 번역, 요약 | 교정 | | |')).cells;
+  const runsOf = (costMap, model, date, results, cost, kind = '번역') => results.map((result, i) => {
+    const id = `${kind}${model}${i}`.replace(/[^\w가-힣-]/g, '');
+    costMap.set(id, { def: 'sonnet-low', model, date, cost, seconds: 10 });
+    return row(date, 'sonnet-low', kind, 10, result, id);
+  });
+  const shift = (costMap, lines, extra = {}) => {
+    const parsed = parseUsage(usageText(...withCutoffs(lines)));
+    return modelShift({ cells, all: parsed.all, retros: parsed.retros, costMap, today: '2026-10-13', ...extra });
+  };
+  const shiftOf = (groups, extra) => {
+    const costMap = new Map();
+    return shift(costMap, groups.flatMap((g) => runsOf(costMap, ...g)), extra);
+  };
+  const oks = (n) => Array(n).fill('ok');
+  const OLD = ['claude-sonnet-5-5[1m]', '2026-10-01', oks(SHIFT_MIN_RUNS), 1];
+  const BAD = ['올림', '올림', ...oks(SHIFT_MIN_RUNS - 2)];
+
+  it('새 버전이 기준 수만큼 돌면 옛 버전과 비용을 견주고, 하나 모자라면 모으는 중이다', () => {
+    partialEqual(shiftOf([OLD, ['claude-sonnet-5-6', '2026-10-12', oks(SHIFT_MIN_RUNS), 0.5]]), { gathering: 0, rows: [{ kind: '번역', from: 'claude-sonnet-5-5', to: 'claude-sonnet-5-6', verdict: '싸짐' }] });
+    partialEqual(shiftOf([OLD, ['claude-sonnet-5-6', '2026-10-12', oks(SHIFT_MIN_RUNS - 1), 0.5]]), { gathering: 1, rows: [] });
+  });
+
+  it('새 버전의 올림이 문턱을 넘고 옛 버전보다 잦을 때만 나빠짐이고, 옛 버전도 같은 만큼 실패했으면 아니다', () => {
+    assert.equal(shiftOf([OLD, ['claude-sonnet-5-6', '2026-10-12', BAD, 1]]).rows[0].verdict, '나빠짐');
+    assert.equal(shiftOf([['claude-sonnet-5-5', '2026-10-01', BAD, 1], ['claude-sonnet-5-6', '2026-10-12', BAD, 1]]).rows[0].verdict, '비슷');
+  });
+
+  it('두 버전 앞의 기록은 섞지 않고 바로 앞 버전과 견준다', () => {
+    const [r] = shiftOf([['claude-sonnet-5-1', '2026-09-20', oks(SHIFT_MIN_RUNS), 9], OLD, ['claude-sonnet-5-6', '2026-10-12', oks(SHIFT_MIN_RUNS), 1]]).rows;
+    partialEqual(r, { from: 'claude-sonnet-5-5', before: { runs: SHIFT_MIN_RUNS, cost: 1 }, verdict: '비슷' });
+  });
+
+  it('새 버전이 처음 돈 지 정한 날이 지나면 견주지 않는다', () => {
+    const groups = [OLD, ['claude-sonnet-5-6', '2026-10-12', oks(SHIFT_MIN_RUNS), 1]];
+    const after = (days) => new Date(Date.UTC(2026, 9, 12) + days * 86400000).toISOString().slice(0, 10);
+    assert.equal(shiftOf(groups, { today: after(SHIFT_DAYS) }).rows.length, 1);
+    assert.equal(shiftOf(groups, { today: after(SHIFT_DAYS + 1) }).rows.length, 0);
+  });
+
+  it('올렸다가 다시 돌아온 칸은 돌아온 뒤의 기록만 세어 이미 처리한 실패로 또 올리지 않는다', () => {
+    const costMap = new Map();
+    const before = [...runsOf(costMap, ...OLD), snapRow(0, [['sonnet-low', '번역']]), ...runsOf(costMap, 'claude-sonnet-5-6', '2026-10-12', BAD, 1)];
+    assert.equal(shift(costMap, before).rows[0].verdict, '나빠짐');
+    const back = [...before, snapRow(1, [['sonnet-medium', '번역']]), snapRow(2, [['sonnet-low', '번역']])];
+    partialEqual(shift(costMap, back), { rows: [], gathering: 1 });
+    const again = runsOf(costMap, 'claude-sonnet-5-6', '2026-10-13', oks(SHIFT_MIN_RUNS), 1).map((l) => l.replaceAll('claude-sonnet-5-6', 'back'));
+    for (let i = 0; i < SHIFT_MIN_RUNS; i++) costMap.set(`번역back${i}`, { def: 'sonnet-low', model: 'claude-sonnet-5-6', date: '2026-10-13', cost: 1, seconds: 10 });
+    partialEqual(shift(costMap, [...back, ...again]).rows[0], { verdict: '비슷', after: { runs: SHIFT_MIN_RUNS, fails: 0 } });
+  });
+
+  it('두 일을 이어 한 에이전트의 정정은 마지막에 한 일에만 붙는다', () => {
+    const costMap = new Map();
+    const lines = [...runsOf(costMap, ...OLD), ...runsOf(costMap, 'claude-sonnet-5-6', '2026-10-12', oks(SHIFT_MIN_RUNS), 1)];
+    const ids = [0, 1].map((i) => `번역claude-sonnet-5-6${i}`);
+    const corrections = new Map(ids.map((id) => [id, 1]));
+    assert.equal(shift(costMap, lines, { correctionsByAgent: corrections }).rows[0].verdict, '나빠짐');
+    const moved = [...lines, ...ids.map((id) => row('2026-10-12', 'sonnet-low', '요약', 10, 'ok', id))];
+    assert.equal(shift(costMap, moved, { correctionsByAgent: corrections }).rows[0].verdict, '비슷');
+  });
+});
+
+describe('「(고정)」 칸 짝 시험 차례', () => {
+  const cells = parseRoutingTable(table3('| **Opus** | 무조건 Opus 영역 확인 「(고정)」 | 문서 검토 「(고정)」 (짝: `opus-low`) | 코드 리뷰 「(고정)」, 원인 찾기 「(고정)」, 설계 | |')).cells;
+  const queueOf = ({ counts, pairs = [], newer = null, lowRun = null, date = '2026-10-05', models = {} }) => {
+    const lines = [];
+    const costMap = new Map();
+    const agent = (id, def, model, cost = 1, day = date) => costMap.set(id, { def, model, date: day, cost, seconds: 10 });
+    for (const [def, kind, n, cost] of counts) for (let i = 0; i < n; i++) {
+      const id = `${kind.replace(/\s/g, '')}${i}`;
+      lines.push(row(date, def, kind, 10, 'ok', id));
+      agent(id, def, 'claude-opus-5-5', cost);
+    }
+    if (newer) agent('newer', 'opus-low', newer);
+    if (lowRun) {
+      lines.push(row(date, 'opus-low', '문서 검토', 10, lowRun, 'low1'));
+      agent('low1', 'opus-low', 'claude-opus-5-5');
+    }
+    const text = pairs.map(([a, qa, ca, b, qb, cb, ids = true], i) => {
+      if (ids) for (const [side, def] of [['pa', a], ['pb', b]]) agent(`${side}${i}`, def, models[side] ?? 'claude-opus-5-5');
+      return ['2026-10-10T00:00:00.000Z', '문서 검토', '입력', a, ca, qa, b, cb, qb, '', ...(ids ? [`pa${i}`, `pb${i}`] : [])].join('\t');
+    }).join('\n');
+    return pairQueue({ cells, all: parseUsage(usageText(...lines)).all, costMap, pairs: parsePairs(text), today: '2026-10-13' });
+  };
+  const REVIEW = [['opus-medium', '문서 검토', PAIR_MIN_RUNS, 2]];
+  const pair = (low = '통과', cost = 1, now = '통과') => ['opus-medium', now, 2, 'opus-low', low, cost];
+  const verdictOf = (pairs, extra = {}) => queueOf({ counts: REVIEW, pairs, ...extra })[0].verdict;
+  const GOOD = Array.from({ length: PAIR_NEED }, () => pair());
+
+  it('자주 돈 고정 칸만 비용이 큰 순으로 바로 아래 정의와 짝지어 내고, 무조건 Opus 일은 Sonnet으로 내리지 않는다', () => {
+    const q = queueOf({ counts: [...REVIEW, ['opus-high', '코드 리뷰', PAIR_MIN_RUNS, 3], ['opus-high', '원인 찾기', PAIR_MIN_RUNS - 1, 9], ['opus-high', '설계', PAIR_MIN_RUNS, 9], ['opus-low', '무조건 Opus 영역 확인', PAIR_MIN_RUNS, 9]] });
+    partialEqual(q, [{ kind: '코드 리뷰', to: 'opus-medium', verdict: '시험할 차례' }, { kind: '문서 검토', to: 'opus-low', verdict: '시험할 차례' }]);
+  });
+
+  it('정한 날보다 오래된 기록만 있는 칸은 차례에 들지 않는다', () => {
+    assert.equal(queueOf({ counts: REVIEW, date: '2026-09-13' }).length, 1);
+    assert.equal(queueOf({ counts: REVIEW, date: '2026-09-12' }).length, 0);
+  });
+
+  it('짝 시험이 다 차고 아래 칸이 통과하면서 싸면 내림이고, 하나 모자라면 아직 차례이며, 정의 순서는 바뀌어도 된다', () => {
+    assert.equal(verdictOf(GOOD), '내림');
+    assert.equal(verdictOf(GOOD.map(([a, qa, ca, b, qb, cb]) => [b, qb, cb, a, qa, ca])), '내림');
+    assert.equal(verdictOf(GOOD.slice(1)), '시험할 차례');
+  });
+
+  it('아래 칸이 한 번 모자란 것은 내림을 막지 않지만 두 번 모자라거나 한 번 실패하거나 비용이 줄지 않으면 유지다', () => {
+    assert.equal(verdictOf([pair(), pair(), pair('모자람')]), '내림');
+    assert.match(verdictOf([pair(), pair('모자람'), pair('모자람')]), /^유지/);
+    assert.match(verdictOf([pair('실패')]), /^유지/);
+    assert.match(verdictOf(GOOD.map(() => pair('통과', 2))), /^유지/);
+  });
+
+  it('두 정의가 똑같이 모자라면 내리지 않는다', () => {
+    assert.match(verdictOf(GOOD.map(() => pair('모자람', 1, '모자람'))), /^유지/);
+  });
+
+  it('짝이 좋아도 그 일을 아래 정의로 보냈다 올림이 난 적이 있으면 다시 내리지 않는다', () => {
+    assert.equal(verdictOf(GOOD, { lowRun: 'ok' }), '내림');
+    assert.match(verdictOf(GOOD, { lowRun: '올림' }), /^유지/);
+  });
+
+  it('짝의 한쪽만 옛 버전으로 돌았어도 세지 않고, 아래 정의가 옛 버전에서 난 올림은 내림을 막지 않는다', () => {
+    const mixed = (model) => ({ counts: REVIEW, pairs: GOOD, newer: 'claude-opus-5-6', models: model });
+    partialEqual(queueOf(mixed({ pa: 'claude-opus-5-6', pb: 'claude-opus-5-5' })), [{ pairs: 0 }]);
+    partialEqual(queueOf(mixed({ pa: 'claude-opus-5-5', pb: 'claude-opus-5-6' })), [{ pairs: 0 }]);
+    const both = { pa: 'claude-opus-5-6', pb: 'claude-opus-5-6' };
+    partialEqual(queueOf({ ...mixed(both), lowRun: '올림' }), [{ pairs: PAIR_NEED, verdict: '내림' }]);
+  });
+
+  it('지금 표 칸이 아닌 정의의 옛 기록은 내려 보기 후보로 내지 않고, 표를 못 읽으면 거르지 않는다', () => {
+    const five = (def) => Array.from({ length: 5 }, (_, i) => row('2026-10-05', def, '번역', 10, 'ok', `${def}${i}`));
+    const all = parseUsage(usageText(...five('sonnet-high'), ...five('sonnet-medium'))).all;
+    const down = (cellOf) => downCandidates(all, new Map(), new Set(), new Map(), new Map(), cellOf).map((c) => c.def);
+    assert.deepEqual(down(new Map([['번역', 'sonnet-medium']])), ['sonnet-medium']);
+    assert.deepEqual(down(new Map()), []);
+    assert.deepEqual(down(null), ['sonnet-high', 'sonnet-medium']);
+  });
+
+  it('고정 칸의 일이 아래 정의로 다섯 번 잘 돌아도 내려 보기 후보로 내지 않는다', () => {
+    const all = parseUsage(usageText(...Array.from({ length: 5 }, (_, i) => row('2026-10-05', 'opus-low', '문서 검토', 10, 'ok', `d${i}`)))).all;
+    assert.equal(downCandidates(all, new Map()).length, 1);
+    assert.deepEqual(downCandidates(all, new Map(), pinnedCellSet(cells)), []);
+  });
+
+  it('옛 버전으로 돈 짝과 에이전트를 적지 않은 짝은 세지 않는다', () => {
+    partialEqual(queueOf({ counts: REVIEW, pairs: GOOD, newer: 'claude-opus-5-6' }), [{ pairs: 0, verdict: '시험할 차례' }]);
+    partialEqual(queueOf({ counts: REVIEW, pairs: GOOD.map((p) => [...p, false]) }), [{ pairs: 0, verdict: '시험할 차례' }]);
+  });
+
+  it('짝 시험으로 아래 정의에 보낸 기록은 표와 어긋난 배정으로 보지 않는다', () => {
+    const usage = parseUsage(usageText(row('2026-10-05', 'opus-low', '문서 검토', 10, 'ok', 'x1'), row('2026-10-05', 'opus-low', '원인 찾기', 10, 'ok', 'x2'))).all;
+    partialEqual(checkRouting({ cells, usage, descriptions: new Map() }).mismatched, [{ kind: '원인 찾기', count: 1 }]);
+  });
+
+  it('짝 표시를 낫표로 감싸면 일 이름이 깨지므로 표 문제로 알린다', () => {
+    const problems = (mark) => parseRoutingTable(table3(`| **Opus** | | 문서 검토 「(고정)」 ${mark} | | |`)).problems.length;
+    assert.equal(problems('(짝: `opus-low`)'), 0);
+    assert.equal(problems('「(짝: `opus-low`)」'), 1);
+  });
+});
+
 describe('같은 모델 effort 내려 보기', () => {
   const cost = (pairs) => new Map(pairs.map(([id, c]) => [id, { cost: c, seconds: 1, date: '2026-10-12', def: '-', description: '' }]));
   const at = (def, result, id, kind = '번역') => row('2026-10-12', def, kind, 3, result, id);
@@ -2168,6 +2291,14 @@ describe('같은 모델 effort 내려 보기', () => {
       const { lines, costMap } = lowTrialRows(['t1', 't2']);
       const fails = costFailHistory(parseUsage(usageText(...withCutoffs(lines))), costMap);
       partialEqual(fails.get('번역')[0], { cellDef: 'sonnet-low', def: 'haiku-high' });
+    });
+
+    it('옛 버전의 비용 실패는 같은 계열의 새 버전이 다른 정의에서라도 돌기 시작하면 빠지고, 버전이 그대로면 남는다', () => {
+      const { lines, costMap } = lowTrialRows(['t1', 't2']);
+      for (const id of ['t1', 't2']) costMap.get(id).model = 'claude-haiku-5-5';
+      const failsOf = (model) => costFailHistory(parseUsage(usageText(...withCutoffs(lines))), new Map([...costMap, ['n1', { def: 'haiku-low', model, date: '2026-10-13', cost: 1, seconds: 1 }]]));
+      assert.equal(failsOf('claude-haiku-5-5').get('번역').length, 1);
+      assert.equal(failsOf('claude-haiku-5-6').size, 0);
     });
 
     it('시험이 통과했거나 올림으로 실패했으면 비용 실패로 모으지 않는다', () => {
@@ -2237,6 +2368,16 @@ describe('훅이 적은 사용 기록 줄', () => {
       assert.equal(both.length, 1);
       assert.equal(both[0].result, '올림');
       const alone = parseUsage(usageText(named('a2'))).all;
+      assert.equal(alone.length, 1);
+      assert.equal(alone[0].auto, undefined);
+    });
+
+    it('훅이 메모 끝에 높임을 붙인 줄도 훅 줄로 읽어, 메인 줄이 있으면 빠지고 없으면 auto 없이 남는다', () => {
+      const raised = (id) => ['2026-10-12', 'proj', 'sonnet-high', '구현', 1000, 3, 10, 'ok', `${id} 표에서 찾음 높임: 돈 계산 경계`].join('\t');
+      const both = parseUsage(usageText(raised('a1'), up('a1'))).all;
+      assert.equal(both.length, 1);
+      assert.equal(both[0].result, '올림');
+      const alone = parseUsage(usageText(raised('a2'))).all;
       assert.equal(alone.length, 1);
       assert.equal(alone[0].auto, undefined);
     });

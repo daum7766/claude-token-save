@@ -1,5 +1,5 @@
 // 묶음 정의(kitBundles.js), 깐 상태 기록(kitInstalled.cjs), 바닥이 라우팅을 부르지 않음(kitShared.js)을 시험한다.
-// 시험 이름의 U1-n은 설치 바닥 설계 9.4의 번호다. 장치 이름은 지어낸 것(demo-local)만 쓴다.
+// 장치 이름은 지어낸 것(demo-local)만 쓴다.
 
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
@@ -21,7 +21,6 @@ const WHOLE_KIT = partialKit();
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const KIT = path.resolve(HERE, '..', '..', '..');
-const FIXTURE = JSON.parse(fs.readFileSync(path.join(HERE, 'fixtures', 'entries-caa02fe.json'), 'utf8'));
 
 const tmp = (name) => fs.mkdtempSync(path.join(os.tmpdir(), `kitbundles-${name}-`));
 const put = (root, rel, text = 'x\n') => {
@@ -50,8 +49,8 @@ before(() => {
 });
 
 // 정의(bundles/)는 키트 원본에만 있어 설치본에서는 건너뛴다.
-describe('U1 묶음 정의', { skip: NOT_KIT_SOURCE }, () => {
-  it('U1-1 원본의 설치 대상 파일이 모두 조각 하나에만 들고 error가 없다', { skip: WHOLE_KIT }, () => {
+describe('묶음 정의', { skip: NOT_KIT_SOURCE }, () => {
+  it('원본의 설치 대상 파일이 모두 조각 하나에만 들고 error가 없다', { skip: WHOLE_KIT }, () => {
     assert.deepEqual(errorsOf(real), []);
     // loadDefinitions와 따로, 원본 폴더를 직접 훑어 세어 본다.
     const scanned = new Set();
@@ -75,7 +74,7 @@ describe('U1 묶음 정의', { skip: NOT_KIT_SOURCE }, () => {
     assert.equal(real.bundles.get('base').selectable, false);
   });
 
-  it('U1-15 훅이 부르는 같은 폴더의 파일은 같은 묶음이나 바닥이나 uses에 적은 묶음에 든다', { skip: WHOLE_KIT }, () => {
+  it('훅이 부르는 같은 폴더의 파일은 같은 묶음이나 바닥이나 uses에 적은 묶음에 든다', { skip: WHOLE_KIT }, () => {
     const owner = new Map();
     for (const p of real.parts) for (const k of expandFiles(p)) owner.set(k, p.bundle);
     // 그 묶음이 없으면 스스로 물러서게 짠 곳: ask-log는 라우팅이 깔렸는지 먼저 보고, rule-check는 지시 글만 읽는다.
@@ -93,7 +92,7 @@ describe('U1 묶음 정의', { skip: NOT_KIT_SOURCE }, () => {
     }
     assert.deepEqual(bad, [], '다른 묶음의 부품을 부르는 훅. 그 묶음 없이 깔리면 말없이 꺼진다');
   });
-  it('U1-2 두 조각이 같은 파일을 가지면 겹침 error 하나', () => {
+  it('두 조각이 같은 파일을 가지면 겹침 error 하나', () => {
     const root = copyKit();
     putJson(root, 'bundles/routing/dup.part.json', { bundle: 'routing', part: 'dup', files: ['subagent-system/rates.json'] });
     const errs = errorsOf(loadDefinitions({ kitRoot: root }));
@@ -101,7 +100,7 @@ describe('U1 묶음 정의', { skip: NOT_KIT_SOURCE }, () => {
     assert.match(errs[0].msg, /겹침.*rates\.json/);
   });
 
-  it('U1-3 어느 조각에도 없는 설치 대상 파일은 배정 없음 error 하나', () => {
+  it('어느 조각에도 없는 설치 대상 파일은 배정 없음 error 하나', () => {
     const root = copyKit();
     put(root, 'subagent-system/docs/UNASSIGNED.md');
     const errs = errorsOf(loadDefinitions({ kitRoot: root }));
@@ -109,7 +108,7 @@ describe('U1 묶음 정의', { skip: NOT_KIT_SOURCE }, () => {
     assert.match(errs[0].msg, /배정 없음.*UNASSIGNED\.md/);
   });
 
-  it('U1-4 NEW_FILES의 없는 파일은 warn, 그 밖의 정의 파일이 없으면 error', () => {
+  it('NEW_FILES의 없는 파일은 warn, 그 밖의 정의 파일이 없으면 error', () => {
     const missing = NEW_FILES.filter((f) => !fs.existsSync(path.join(KIT, ...srcOf(f).split('/'))));
     const warns = warnsOf(real);
     assert.equal(errorsOf(real).length, 0);
@@ -125,25 +124,20 @@ describe('U1 묶음 정의', { skip: NOT_KIT_SOURCE }, () => {
     assert.match(errs[0].msg, /ask-log\.js/);
   });
 
-  it('U1-5 전부 고른 목록과 아무것도 안 고른 목록에 옛 설치 목록(caa02fe)의 파일이 같은 종류로 모두 든다(옮겨 간 파일 하나만 더함)', { skip: WHOLE_KIT }, () => {
-    // 새로 생긴 파일은 견주지 않는다. 옛 목록의 파일이 빠지거나 종류가 바뀌는 것만 잡는다(새 파일마다 목록을 고치지 않게).
-    // 시험 도구 폴더 아래 파일은 시험이 늘 때마다 바뀌므로 비교에서 뺀다.
-    const lost = (list, expected) => {
-      const have = new Set(KINDS_OF(list));
-      return KINDS_OF(expected.filter((e) => !e.key.startsWith('subagent-system/scripts/tests/fixtures/'))).filter((k) => !have.has(k));
-    };
-
+  it('문서, 규칙, 정의, 스킬은 병합으로, 스크립트와 훅은 키트 것으로 깔고, 라우팅 표는 처음 한 번만 놓으며, git 훅은 실행 권한을 갖는다', () => {
     const all = entriesFor(real, { bundles: selectableBundles(real), options: optionIds(real) });
-    assert.deepEqual(lost(all, FIXTURE.all), []);
-
-    // 지금 설치가 「아무것도 안 고름」일 때 늘 깔리던 것: 회사 규칙, 라우팅, 피드백, 시험, 문서 쓰기 묶음과 고를 항목 없음.
-    // 달라진 점 하나: commit-msg 훅 파일은 옛 설치에서 고르는 훅이었고 이제 바닥이 늘 깐다.
-    const none = entriesFor(real, { bundles: ['company', 'routing', 'feedback', 'work-tests', 'work-docs'], options: [] });
-    const expectedNone = [...FIXTURE.none, { key: 'subagent-system/hooks/git/commit-msg', kind: 'code', exec: true }];
-    assert.deepEqual(lost(none, expectedNone), []);
+    const kindOf = Object.fromEntries(KINDS_OF(all).map((l) => [l.slice(0, l.indexOf(' ')), l.slice(l.indexOf(' ') + 1)]));
+    const wrong = all.filter((e) => {
+      const inCode = /^(subagent-system\/)?(scripts|hooks)\//.test(e.key) && !e.key.endsWith('.md');
+      return !['once', 'rates'].includes(e.kind) && e.kind !== (inCode ? 'code' : 'merge');
+    });
+    assert.deepEqual(wrong.map((e) => `${e.key} ${e.kind}`), []);
+    assert.equal(kindOf['subagent-system/docs/ROUTING_TABLE.md'], 'once');
+    assert.equal(kindOf['subagent-system/rates.json'], 'rates');
+    assert.deepEqual(all.filter((e) => e.exec).map((e) => e.key).sort(), ['subagent-system/hooks/git/commit-msg', 'subagent-system/hooks/git/pre-commit']);
   });
 
-  it('U1-5 바닥만 고르면 바닥 파일만 나오고, 고를 항목과 일 이름 바꿈과 빼기 목록이 반영된다', { skip: WHOLE_KIT }, () => {
+  it('바닥만 고르면 바닥 파일만 나오고, 고를 항목과 일 이름 바꿈과 빼기 목록이 반영된다', { skip: WHOLE_KIT }, () => {
     const baseOnly = entriesFor(real, { bundles: [], options: [] });
     assert.ok(baseOnly.length > 20 && baseOnly.every((e) => e.bundle === 'base'));
     assert.ok(baseOnly.some((e) => e.key === 'subagent-system/scripts/kit-setup.js'));
@@ -162,7 +156,7 @@ describe('U1 묶음 정의', { skip: NOT_KIT_SOURCE }, () => {
     assert.throws(() => entriesFor(real, { bundles: ['company'], options: ['company.nope'] }), /모르는 고를 항목/);
   });
 
-  it('U1-6 백업 파일과 점 파일은 조각 파일에서 늘 빠진다', () => {
+  it('백업 파일과 점 파일은 조각 파일에서 늘 빠진다', () => {
     const root = copyKit();
     put(root, 'subagent-system/hooks/tests/a.test.js');
     put(root, 'subagent-system/hooks/tests/a.test.js.bak-1');
@@ -175,7 +169,7 @@ describe('U1 묶음 정의', { skip: NOT_KIT_SOURCE }, () => {
     assert.deepEqual(expandFiles(part), ['subagent-system/hooks/tests/a.test.js']);
   });
 
-  it('U1-7 설치본 local-bundles의 정의는 로컬 조각이 되고 파일은 kind local로 나온다', () => {
+  it('설치본 local-bundles의 정의는 로컬 조각이 되고 파일은 kind local로 나온다', () => {
     const cfg = tmp('cfg');
     putJson(cfg, 'subagent-system/local-bundles/demo-local/bundle.json', { name: 'demo-local', title: '데모', summary: '시험용 로컬 묶음', order: 90, selectable: true });
     putJson(cfg, 'subagent-system/local-bundles/demo-local/guard.part.json', {
@@ -202,7 +196,7 @@ describe('U1 묶음 정의', { skip: NOT_KIT_SOURCE }, () => {
     assert.ok(!entriesFor(defs, { bundles: ['routing'], options: [] }).some((e) => e.bundle === 'demo-local'));
   });
 
-  it('U1-7 로컬 조각이 키트 전용 항목을 쓰거나 키트 자리에서 local이라 하면 error', () => {
+  it('로컬 조각이 키트 전용 항목을 쓰거나 키트 자리에서 local이라 하면 error', () => {
     const cfg = tmp('cfg');
     putJson(cfg, 'subagent-system/local-bundles/demo-local/bundle.json', { name: 'demo-local', title: '데모', summary: '시험용', order: 90 });
     putJson(cfg, 'subagent-system/local-bundles/demo-local/bad.part.json', { bundle: 'demo-local', part: 'bad', files: ['hooks/x.js'], exec: ['hooks/x.js'] });
@@ -213,7 +207,7 @@ describe('U1 묶음 정의', { skip: NOT_KIT_SOURCE }, () => {
     assert.ok(errorsOf(loadDefinitions({ kitRoot: root })).some((e) => /origin\(local\)/.test(e.msg)));
   });
 
-  it('U1-8 같은 조각 정의가 두 원본에 있으면 error, partSource로 고르면 error 0', { skip: missingBundles('work-review') }, () => {
+  it('같은 조각 정의가 두 원본에 있으면 error, partSource로 고르면 error 0', { skip: missingBundles('work-review') }, () => {
     const extra = tmp('extra');
     fs.copyFileSync(path.join(KIT, 'bundles', 'work-review', 'core.part.json'), (fs.mkdirSync(path.join(extra, 'bundles', 'work-review'), { recursive: true }), path.join(extra, 'bundles', 'work-review', 'core.part.json')));
     const two = loadDefinitions({ kitRoot: KIT, kitSources: { extra } });
@@ -233,62 +227,7 @@ describe('U1 묶음 정의', { skip: NOT_KIT_SOURCE }, () => {
     assert.ok(errorsOf(wrong).some((e) => /nowhere/.test(e.msg)));
   });
 
-  it('U1-9 걸침 번호 1~12가 키트 uses와 바닥이 푼 번호와 로컬 몫 번호로 빠짐없이 나뉜다', { skip: WHOLE_KIT }, () => {
-    const kitLinks = linksCovered(real);
-    // 바닥이 푼 번호: 1(바닥이 묶음을 이름으로 앎)은 훅과 파일 목록이 조각 정의에, 설치 안내가 묶음 install.md에 있어 uses로 적지 않는다.
-    // 10(회고가 공개와 비공개를 안 가름)은 걸침이 아니라 위험이라 source-of 명령이 막는다.
-    const SOLVED_BY_BASE = [1, 10];
-    // 피드백 단위(F2)가 푼 번호: 9의 피드백 몫(kit-feedback이 FEEDBACK 절을 직접 가리킴)과 11(올리는 최소 문장이 FEEDBACK에 있음). 9의 남은 갈래 몫은 로컬 몫에 둔다.
-    const SOLVED_BY_FEEDBACK = [9, 11];
-    // 회사 규칙 단위(C1)가 푼 번호: 6(kit-core 「애매할 때」가 바닥 명령 kit-setup.js settings를 읽음)
-    const SOLVED_BY_COMPANY = [6];
-    // 로컬 몫 번호: 설치본에만 있는 장치에 걸리는 번호라 그 로컬 정의의 uses에 적는다. 번호만 두고 장치 이름은 두지 않는다. 실제 정의가 덮는지는 설치본을 대상으로 따로 본다.
-    const LOCAL_SHARE = [8];
-    const covered = new Set([...kitLinks, ...SOLVED_BY_BASE, ...SOLVED_BY_FEEDBACK, ...SOLVED_BY_COMPANY, ...LOCAL_SHARE]);
-    assert.deepEqual([...covered].sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
-    for (const n of [...SOLVED_BY_BASE, ...SOLVED_BY_FEEDBACK, ...SOLVED_BY_COMPANY, ...LOCAL_SHARE]) assert.ok(!kitLinks.has(n), `${n}번은 키트 uses에도 있음`);
-  });
-
-  it('C1 kit-core 「애매할 때」가 kit-setup.js settings를 가리키고 그 명령이 바닥만으로 사용 방식별 글자를 찍는다(걸침 6)', { skip: missingBundles('company') }, () => {
-    const core = fs.readFileSync(path.join(KIT, 'subagent-system', 'rules', 'kit-core.md'), 'utf8');
-    const line = core.split('\n').find((l) => l.includes('애매할 때의 문턱'));
-    assert.ok(line, 'kit-core에 애매할 때 줄');
-    assert.match(line, /kit-setup\.js settings/);
-    assert.ok(!/subagent-retro\.js/.test(line) && !/--status/.test(line));
-    const install = fs.readFileSync(path.join(KIT, 'bundles', 'routing', 'install.md'), 'utf8');
-    assert.ok(!/`--status`의 「애매할 때」/.test(install));
-    const run = (config) => {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'c1-'));
-      if (config !== null) { fs.mkdirSync(path.join(dir, 'subagent-system')); fs.writeFileSync(path.join(dir, 'subagent-system', 'config.json'), JSON.stringify(config)); }
-      const r = spawnSync(process.execPath, [path.join(KIT, 'subagent-system', 'scripts', 'kit-setup.js'), 'settings'], { env: { ...process.env, CLAUDE_CONFIG_DIR: dir }, encoding: 'utf8' });
-      fs.rmSync(dir, { recursive: true, force: true });
-      return r.stdout;
-    };
-    assert.match(run({ profile: 'personal' }), /애매할 때: 작으면 하고 알림/);
-    assert.match(run({ profile: 'company' }), /애매할 때: 되돌리는 비용이 거의 없는 것만 하고 나머지는 묻기/);
-    assert.match(run(null), /애매할 때: 되돌리는 비용이 거의 없는 것만 하고 나머지는 묻기/);
-  });
-
-  it('F2 kit-feedback이 가리키는 FEEDBACK 절과 올리는 최소 문장이 feedback만 깔아도 있다(걸침 9 피드백 몫, 11)', { skip: missingBundles('feedback') }, () => {
-    const rule = fs.readFileSync(path.join(KIT, 'subagent-system', 'rules', 'kit-feedback.md'), 'utf8');
-    const fb = fs.readFileSync(path.join(KIT, 'subagent-system', 'docs', 'FEEDBACK.md'), 'utf8');
-    for (const sec of ['그 자리에서 고치기', '검토를 끊는 때', '규칙을 적을 자리', '바꿀 방식이 없을 때 올리기']) {
-      assert.ok(rule.includes(`「${sec}」`), `kit-feedback이 「${sec}」를 가리킴`);
-      assert.ok(fb.includes(`## ${sec}`), `FEEDBACK에 ## ${sec}`);
-    }
-    // GUIDE 「문제가 생기면 올리기」는 라우팅이 깔려 있으면 꼴로만 가리킨다.
-    for (const [name, text] of [['kit-feedback', rule], ['FEEDBACK', fb]]) {
-      for (const m of text.matchAll(/[^.]*문제가 생기면 올리기[^.]*/g)) assert.match(m[0], /라우팅이 깔려 있으면/, `${name}의 GUIDE 가리킴`);
-    }
-    // 바닥과 feedback만 깔았을 때 놓이는 파일에 가리키는 문서가 있다.
-    const keys = entriesFor(real, { bundles: ['feedback'], options: [] }).map((e) => e.key);
-    for (const doc of rule.match(/subagent-system\/docs\/[A-Z_]+\.md|~\/\.claude\/subagent-system\/docs\/[A-Z_]+\.md/g) ?? []) {
-      assert.ok(keys.includes(doc.replace('~/.claude/', '')), `${doc}가 feedback 설치에 없음`);
-    }
-    assert.ok(keys.includes('subagent-system/docs/FEEDBACK.md'));
-  });
-
-  it('U1-9 정의 검사: 설정 키 주인 둘, 모르는 묶음을 가리키는 uses, 조각에 없는 늘 깔 규칙은 error', () => {
+  it('정의 검사: 설정 키 주인 둘, 모르는 묶음을 가리키는 uses, 조각에 없는 늘 깔 규칙은 error', () => {
     const root = copyKit();
     const bundleFile = path.join(root, 'bundles', 'base', 'bundle.json');
     const b = JSON.parse(fs.readFileSync(bundleFile, 'utf8'));
@@ -316,7 +255,7 @@ describe('U1 묶음 정의', { skip: NOT_KIT_SOURCE }, () => {
 });
 
 describe('키트 목적 조각(serves)', { skip: NOT_KIT_SOURCE }, () => {
-  it('S1 serves에 적은 설치 키가 모두 그 묶음 파일 목록에 실제로 든다', () => {
+  it('serves에 적은 설치 키가 모두 그 묶음 파일 목록에 실제로 든다', () => {
     for (const b of real.bundles.values()) {
       const parts = real.parts.filter((p) => p.bundle === b.name);
       const patterns = parts.flatMap((p) => p.files);
@@ -328,12 +267,12 @@ describe('키트 목적 조각(serves)', { skip: NOT_KIT_SOURCE }, () => {
     }
   });
 
-  it('S2 여섯 조각마다 맡는 묶음이 하나 이상이다(전체 키트일 때만)', { skip: WHOLE_KIT }, () => {
+  it('여섯 조각마다 맡는 묶음이 하나 이상이다(전체 키트일 때만)', { skip: WHOLE_KIT }, () => {
     const empty = PIECE_KEYS.filter((k) => ![...real.bundles.values()].some((b) => b.serves[k]?.length));
     assert.deepEqual(empty, [], '맡는 묶음이 없는 조각');
   });
 
-  it('S3 모르는 조각 키는 warn이고 error가 아니며 결과에서 빠진다. 꼴이 틀리면 error', () => {
+  it('모르는 조각 키는 warn이고 error가 아니며 결과에서 빠진다. 꼴이 틀리면 error', () => {
     const root = copyKit();
     const f = path.join(root, 'bundles', 'safety', 'bundle.json');
     const b = JSON.parse(fs.readFileSync(f, 'utf8'));
@@ -348,7 +287,7 @@ describe('키트 목적 조각(serves)', { skip: NOT_KIT_SOURCE }, () => {
     assert.match(errorsOf(loadDefinitions({ kitRoot: root })).map((e) => e.msg).join('\n'), /serves\.portable/);
   });
 
-  it('S4 serves가 없는 묶음은 빈 객체로 읽고 오류가 없다', () => {
+  it('serves가 없는 묶음은 빈 객체로 읽고 오류가 없다', () => {
     const root = copyKit();
     const f = path.join(root, 'bundles', 'safety', 'bundle.json');
     const b = JSON.parse(fs.readFileSync(f, 'utf8'));
@@ -359,7 +298,7 @@ describe('키트 목적 조각(serves)', { skip: NOT_KIT_SOURCE }, () => {
     assert.deepEqual(defs.bundles.get('safety').serves, {});
   });
 
-  it('S5 bundles --json에 묶음마다 serves가 나온다', () => {
+  it('bundles --json에 묶음마다 serves가 나온다', () => {
     const cfg = tmp('cfg');
     const r = spawnSync(process.execPath, [path.join(KIT, 'subagent-system', 'scripts', 'kit-setup.js'), 'bundles', '--json', '--kit', KIT], { env: { ...process.env, CLAUDE_CONFIG_DIR: cfg }, encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
@@ -370,7 +309,7 @@ describe('키트 목적 조각(serves)', { skip: NOT_KIT_SOURCE }, () => {
   });
 });
 
-describe('U1 깐 상태 기록', () => {
+describe('깐 상태 기록', () => {
   const kitPart = (commit, extra = {}) => ({ origin: 'kit', commit, hooks: [], gitHooks: [], ...extra });
   const oldLock = () => ({
     lockVersion: 1,
@@ -387,7 +326,7 @@ describe('U1 깐 상태 기록', () => {
     feedback: { parts: { core: kitPart(commit) } },
   });
 
-  it('U1-10 어떤 명령이 지나도 로컬 조각과 로컬 묶음 항목은 그대로다', () => {
+  it('어떤 명령이 지나도 로컬 조각과 로컬 묶음 항목은 그대로다', () => {
     const before = oldLock();
     const keepLocal = (lock, step) => {
       assert.deepEqual(lock.installed.feedback.parts.checks, { origin: 'local' }, `${step} 뒤 feedback.checks`);
@@ -423,7 +362,7 @@ describe('U1 깐 상태 기록', () => {
     assert.throws(() => lockApi.mergeLock(before, { command: 'bogus' }), /모르는 명령/);
   });
 
-  it('U1-11 remove는 이름으로 고른 묶음만 지우고 uninstall은 모두 지운다', () => {
+  it('remove는 이름으로 고른 묶음만 지우고 uninstall은 모두 지운다', () => {
     const removed = lockApi.mergeLock(oldLock(), { command: 'remove', bundles: ['safety'] });
     assert.deepEqual(Object.keys(removed.installed).sort(), ['base', 'feedback', 'routing']);
     assert.deepEqual(removed.installed.feedback.parts.checks, { origin: 'local' });
@@ -435,7 +374,7 @@ describe('U1 깐 상태 기록', () => {
     assert.ok(!('feedback' in lockApi.mergeLock(oldLock(), { command: 'remove', bundles: ['feedback'] }).installed));
   });
 
-  it('U1-12 hasBundle은 기록이 없거나 깨졌으면 true, 기록에 없으면 false', () => {
+  it('hasBundle은 기록이 없거나 깨졌으면 true, 기록에 없으면 false', () => {
     const cfg = tmp('lock');
     assert.equal(lockApi.readLock(cfg), null);
     assert.equal(lockApi.installedBundles(cfg), null);
@@ -458,8 +397,8 @@ describe('U1 깐 상태 기록', () => {
   });
 });
 
-describe('U1 바닥 떼기', () => {
-  it('U1-13 바닥 조각 파일만 있는 폴더에서 kit-setup.js가 뜬다', { skip: NOT_KIT_SOURCE }, () => {
+describe('바닥 떼기', () => {
+  it('바닥 조각 파일만 있는 폴더에서 kit-setup.js가 뜬다', { skip: NOT_KIT_SOURCE }, () => {
     const base = real.parts.filter((p) => p.bundle === 'base');
     const root = tmp('basefiles');
     for (const p of base) {
@@ -476,7 +415,7 @@ describe('U1 바닥 떼기', () => {
     assert.match(r.stdout, /사용법/);
   });
 
-  it('U1-14 옮긴 정의 읽기 함수를 옛 이름으로도 불러온다', { skip: missingFiles('subagent-system/scripts/subagentRetroHelpers.js') }, async () => {
+  it('옮긴 정의 읽기 함수를 옛 이름으로도 불러온다', { skip: missingFiles('subagent-system/scripts/subagentRetroHelpers.js') }, async () => {
     const old = await import('../subagentRetroHelpers.js');
     for (const name of ['descriptionOf', 'kindNameOf', 'parseRoutingTable', 'splitOutsideParens', 'cellKinds', 'ESCALATION_ONLY_DEFS']) {
       assert.ok(old[name] !== undefined, `${name}이 옛 자리에서 안 보임`);

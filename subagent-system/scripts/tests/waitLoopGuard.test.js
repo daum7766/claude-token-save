@@ -34,7 +34,7 @@ describe('wait-loop-guard', { skip: missingFiles('subagent-system/hooks/wait-loo
   it('until이나 while 반복문과 sleep이 함께 있는 명령은 한 줄이든 여러 줄이든 막고 알릴 말을 준다', () => {
     const cmds = [
       'until [ -s /x/out ]; do sleep 5; done',
-      'while pgrep -f "kit-replay-diff.cjs --only stall" >/dev/null; do sleep 3; done; echo done',
+      'while pgrep -f "run-all.cjs --only part" >/dev/null; do sleep 3; done; echo done',
       'cd /x && until grep -q DONE log.txt\ndo\n  sleep 2\ndone',
       'while ! test -s out; do sleep 1; done',
       "bash -c 'until [ -s out ]; do sleep 5; done'",
@@ -42,7 +42,7 @@ describe('wait-loop-guard', { skip: missingFiles('subagent-system/hooks/wait-loo
     ];
     for (const c of cmds) assert.ok(blocked(c), c);
     const out = run(cmds[0]);
-    assert.match(out.permissionDecisionReason, /^결과를 기다리는 반복문은 막습니다\. 남은 일이 결과뿐이면 앞에서 돌리고\(제한 10분\), 뒤에서 돌렸으면 완료 알림을 받습니다\./);
+    assert.match(out.permissionDecisionReason, /^결과를 기다리는 반복문은 막습니다\. 서브에이전트의 앞 명령은 180초에 뒤로 넘어가니.*wait-for\.cjs/);
   });
 
   it('30초 이상의 sleep은 막고 그 아래와 반복문 없는 짧은 sleep, 길이를 모르는 변수 sleep은 통과한다', () => {

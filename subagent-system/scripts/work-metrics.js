@@ -9,9 +9,10 @@
  *   docs                         저장소별 날짜별 문서(.md) 줄과 파일 증감, 지금 총량(문서가 늘기만 하는지 보려고)
  *   waste                        회고 때 재는 낭비 넷(막는 장치 시간, 문서 읽기 비용, 문서 순증, 대화 낭비)
  *   health                       문서 상태 점검(다 쓴 기록, 멈춘 진행 기록, 부푼 문서, 끊긴 경로, 재기만 하는 지표, 메모리)의 후보와 증거
- *   score                        한 구간의 사람 말, 훅 되돌림, 재지시, 대표 지적, 메인 토큰(일하는 방식 전후를 같은 숫자로 재는 셈)
- *   exp add|list|due|close       일하는 방식을 바꾼 실험 장부(바꾼 것, 기대, 볼 때, 전후 score, 남김|되돌림|더봄)
- *   devices                      장치(훅, 훅 안 판정, 커밋 훅, 스킬, 정의, 부품) 전체의 막음, 헛막음 후보, 알림, 고친 횟수, 마지막 쓰인 날(시스템 점검의 첫 판)
+ *   score                        한 구간의 사람 말, 훅 되돌림, 재지시, 사용자 지적, 메인 토큰(일하는 방식 전후를 같은 숫자로 재는 셈)
+ *   exp add|list|due|close       일하는 방식을 바꾼 실험 장부(바꾼 것, 기대, 볼 때, 전후 score, 남김|되돌림|더봄|못 가름)
+ *   conditions                   조건 점수판: 되풀이, 이름표 묶음, 끝낸 일당 비용과 시간, 체계 일의 몫, 고침 방식, 검토 회차, 장치 총량과 상한을 주별로
+ *   devices                      장치(훅, 훅 안 판정, 커밋 훅, 스킬, 정의, 부품) 전체의 막음, 헛막음 후보, 알림, 고친 횟수, 마지막 쓰인 날(시스템 점검의 첫 판). --by-model은 막음을 메인 모델로 가른 표
  * 자세한 사용법은 인자 없이 실행하면 나온다.
  */
 import fs from 'node:fs';
@@ -25,6 +26,7 @@ import {
   AGENTS_DIR,
   PROJECTS_ROOT,
   RECORDS_DIR,
+  agentTranscripts,
   listSessions,
   sessionCwd,
   projectRoot,
@@ -34,13 +36,22 @@ import {
   appendWithHeader,
   splitLines,
   baseModel,
+  sameProject,
+  canonicalProject,
+  projectAliases,
+  projectRenames,
 } from './claudeProjectPaths.js';
+import { fileLines } from './fileLines.cjs';
 import { loadRates, toCounts, cost, lastLinePerRequest } from './subagent-usage.js';
 import { jsonlRows, analyzeTranscript } from './transcriptTiming.js';
 import { repoTop, analyzeRepo, analyzeMemory, compareMetrics, appendHistory, healthHistoryFile, totalsHistory, countsOf, formatHealth, staleFixTargets } from './docHealth.js';
 import { parseFixes } from './kitShared.js';
+import { hasPathsFrontmatter } from './claudeMdTidy.js';
 import { score as scoreRange, formatScore } from './work-score.js';
-import { inventory, candidateFiles, scanTranscript, blockEvents, tally, commitCount, readJsonFile } from './deviceCensus.js';
+import { conditionScore, formatConditionScore } from './conditionScore.js';
+import { sampleReplies, labelGuide, readTally, formatTally } from './reply-labels.js';
+import { reviewYield, formatReviewYield, lastReport, agentTranscript } from './reviewYield.js';
+import { inventory, projectInventory, projectTranscriptDirs, parseHookCommand, candidateFiles, scanTranscript, blockEvents, tally, sessionModels, modelIndex, modelCompare, isGate, commitCount, readJsonFile, isDenyRecord } from './deviceCensus.js';
 
 const require = createRequire(import.meta.url);
 const lockApi = require('./kitInstalled.cjs');
@@ -54,21 +65,26 @@ const USAGE = [
   '  budget end --id <작업> [--cause "<원인>"] [--over 2] [--under 0.5] [--session <id>] [--at <시각>]',
   '  budget cause --id <작업> --text "<원인>"',
   '  budget list [--since YYYY-MM-DD 또는 ISO 시각]',
-  '  pair add --cell "<칸>" --task "<입력 요약>" --a <정의> --cost-a <$> --quality-a 통과|모자람|실패 --b <정의> --cost-b <$> --quality-b 통과|모자람|실패 [--memo "<메모>"]',
+  '  pair add --cell "<칸>" --task "<입력 요약>" --a <정의> --cost-a <$> --quality-a 통과|모자람|실패 --b <정의> --cost-b <$> --quality-b 통과|모자람|실패 --agent-a <agentId> --agent-b <agentId> [--memo "<메모>"]  (agentId가 없으면 어느 모델 버전으로 돌았는지 몰라 회고의 짝 시험 판정이 세지 않음)',
   '  pair list [--cell "<칸>"]',
   '  unused [--kind skills|agents|scripts|docs] [--days 30] [--work-days 10] [--skills <폴더>] [--agents <폴더>] [--scripts <폴더>] [--docs <파일이나 폴더>] [--files <프로젝트 문서 폴더>]',
-  '  asks [--since YYYY-MM-DD 또는 ISO 시각] [--project <폴더>] [--asks-file <파일>]',
+  '  asks [--since YYYY-MM-DD 또는 ISO 시각] [--until <시각>] [--project <폴더>] [--asks-file <파일>]',
   '  lint [--since YYYY-MM-DD 또는 ISO 시각]  (고침 기록 메모의 [검수:기계가능] [검수:기계불가] [린트:<규칙>] [린트오탐:<규칙>] [린트우회:<규칙>] 표시를 센다)',
   '  docs [--repo <저장소>]... [--days 7]  (--repo를 빼면 지금 폴더의 저장소와 설정 폴더)',
   '예산은 GUIDE 「기록과 회고」의 예산 문턱(서브에이전트를 띄우거나 도구 호출이 열 번 넘을 것으로 어림되는 작업)을 넘는 일에만 잰다. budget start는 일을 정한 뒤 서브에이전트를 띄우기 전에, budget end는 최종 보고 직전에 부른다. 어림은 budget list의 비슷한 지난 작업 실제값으로 잡는다. budget start는 같은 프로젝트에서 최근 끝난 작업(3건 이상)의 실제 토큰 중앙값의 10분의 1보다 작은 어림을 받지 않는다(정말 작은 일이면 --force). 사용 기록의 토큰 열은 마지막 요청 하나의 문맥 크기라 요청마다 더한 이 토큰과 단위가 다르니, 쓰려면 에이전트마다 토큰 열 × 도구 호출 수 ÷ 2로 바꿔 더하고 메인 몫을 얹는다(문맥이 고르게 자란다는 어림. 토큰 열을 그대로 더한 어림은 45~190배 모자랐다).',
   '  waste [--since YYYY-MM-DD 또는 ISO 시각] [--days 7] [--repo <저장소>]... [--record]  (회고 때 낭비 넷: 막는 장치 비용, 문서 읽기 비용, 문서 순증, 대화 낭비와 장치 층 크기 ⑤. --record를 줄 때만 ⑤의 값을 device-layer-history.tsv에 남김)',
   '  health [--repo <저장소>]... [--memory <메모리 폴더>]... [--days 3] [--json] [--record]  (문서 상태 점검: 다 쓴 작업 기록 후보, 멈춘 진행 기록, 부푼 문서, 끊긴 경로, 재기만 하는 지표, 메모리의 후보와 증거. 후보일 뿐 판정은 사람이 한다. 쓰는 것은 없고, 처음 보는 지표의 값과 --record를 줬을 때의 지표 값만 기록 폴더의 health-history.tsv에 남긴다)',
-  '  score [--since <ISO 또는 YYYY-MM-DD>] [--until <ISO>] [--project <폴더>] [--json]  (한 구간의 사람 말, 메인과 실무자 되돌림과 갈래, 재지시, 대표 지적, 메인 토큰. --since 기본은 7일 전. 일 종류는 config.json의 scoreKinds 정규식, 없으면 사용 기록의 일 종류 이름)',
-  '  exp add --what "<바꾼 것>" --why "<왜>" --expect "<기대: 어느 숫자가 어떻게>" [--days 3] [--kit <커밋>] [--at <시각>]  (실험 장부 experiments.tsv에 시작 줄을 덧붙임)',
+  '  score [--since <ISO 또는 YYYY-MM-DD>] [--until <ISO>] [--project <폴더>] [--json]  (한 구간의 사람 말, 메인과 실무자 되돌림과 갈래, 재지시, 사용자 지적, 메인 토큰. --since 기본은 7일 전. 일 종류는 config.json의 scoreKinds 정규식, 없으면 사용 기록의 일 종류 이름)',
+  '  replies sample --out <폴더> [--since <시각>] [--until <시각>] [--n 200] [--project <폴더>]  |  replies tally --dir <폴더> [--json]  (사용자 말을 무작위로 뽑아 실무자에게 뜻으로 이름표를 붙이게 하고, 지적, 되물음, 되풀이, 짜증과 일한 답 뒤 지적 없이 넘어간 비율을 셈. 지적과 재지시를 낱말로 센 score 값은 판정에 쓰지 않음)',
+  '  exp add --what "<바꾼 것>" --why "<왜>" --expect "<기대: 어느 숫자가 어떻게>" [--days 3] [--kit <커밋>] [--project <폴더>] [--at <시각>]  (--project를 주면 exp due가 그 프로젝트 몫의 점수로 견줌. 실험 장부 experiments.tsv에 시작 줄을 덧붙임)',
   '  savings [--since YYYY-MM-DD] [--base <모델 ID>] [--json]  (서브에이전트 비용 기록의 같은 토큰을 모두 기준 모델로 보냈다면 든 비용과 견준 절약 비율. 기준 기본은 요율표에서 가장 높은 Opus. 낮은 모델이 토큰을 더 쓴 몫과 품질 차이는 들지 않는 어림)',
-  '  devices [--days 30] [--kit <키트 원본>] [--no-transcripts] [--json]  (장치 전체 셈: 훅과 훅 안 판정, 커밋 훅, 스킬, 정의, 부품마다 막음(기록, 대화 기록), 헛막음 후보, 막힌 뒤 다른 입력으로 낸 수, 알림, 승인 창, 고친 횟수(고침 기록/커밋), 마지막 쓰인 날과 실마리. 목록은 등록과 파일에서 뽑는다. 판정은 RETRO 「규칙 점검」과 「막는 장치 효과 보기」로 사람이 한다)',
-  '  exp list  |  exp due [--count] [--now <ISO>]  (볼 때가 된 실험마다 시작 전 같은 길이 구간과 시작 뒤 구간의 score를 나란히 찍음. --count는 건수만)  |  exp close --id <번호> --result 남김|되돌림|더봄 --memo "<숫자 요지>"',
-  '  실험 판정 기준: 기대한 숫자가 나아지고 다른 숫자(특히 대표 지적, 토큰)가 나빠지지 않으면 남김, 나빠지면 되돌림(바꾼 것을 걷음), 표본이 작으면(전후 구간 사람 말이 20 아래) 더봄(--days만큼 더 본 뒤 다시 due에 뜸).',
+  '  syscheck --repo <대상 저장소> --memory <메모리 폴더> [--prev <지난 점검 json>] [--out <json 경로>] [--with-transcripts] [--since <시각>]  (시스템 점검 숫자: 운영 지도 둘째 층 결과와 셋째 층 체계 숫자를 고정 열쇠로 모아 json으로 찍음. 대상 숫자와 대상과 상관없는 전체 숫자를 따로 담고, --prev가 있으면 열쇠마다 전, 후, 나빠짐을 찍음. --prev가 없으면 점검 기록 폴더에서 대상의 지금 이름이나 옛 이름(config.json projectRenames)의 가장 늦은 점검 json을 읽음. 문서 상태 숫자의 건별 목록(파일:줄)을 details에 담고 --out이 있으면 같은 이름의 .txt에도 씀. 대화 기록을 읽는 질문 수와 사람 말당 숫자는 --with-transcripts일 때만. 대상 저장소의 비용 기록을 일 이름으로 묶어 5건 넘는 종류마다 일당 어림 비용, 걸린 초, 재지시 비율을 kinds에 담고 --prev와 같은 종류끼리 견줌. 기록 폴더에는 아무것도 쓰지 않음)',
+  '  syscheck-targets [--json]  (시스템 점검 「전체」의 대상: config.json systemCheckTargets 가운데 지난 점검 뒤 커밋이 있는 것, 목록이 없으면 최근 7일 사용 기록의 프로젝트. 이름이 바뀐 프로젝트는 projectRenames로 지금 이름에 모음)',
+  '  review-yield [--weeks 4 | --since YYYY-MM-DD] [--project <폴더>] [--top 12] [--json]  (검토 수율: 검토 실무자의 끝 보고를 읽어 일 종류별 비용, 막음 없이 끝난 몫, 읽은 막음 수, 막음의 까닭을 찍고 아무것도 쓰지 않음. 싸게 돌릴 검토와 기계 검사로 옮길 막음을 고르는 실마리)',
+  '  conditions [--weeks 4] [--project <폴더>] [--json]  (조건 점수판(--project면 그 프로젝트에서 난 고침, 실무자, 예산, 회차 기록만): 있는 기록만 읽어 주별로 찍고 아무것도 쓰지 않음. 되풀이 중 갈래 수, 이름표 묶음별 정정과 재발, 끝낸 일 하나당 비용과 걸린 초의 중앙값, 설정 폴더와 키트 원본에서 한 일의 비용 몫, 개선과 정정 건수, 고침 방식의 싼 쪽(되돌림, 스크립트)과 비싼 쪽(훅, 문장, 체크리스트), 회차 일의 회차 수, 마지막으로 잰 장치 총량과 상한, 문서 점검 합계. 이름표 묶음과 상한은 config.json의 conditions: {"groups":[{"name":"<조건 이름>","labels":["<이름표>"]}],"caps":{"hooks":N,"alwaysChars":N,"injectedCharsPerHuman":N}})',
+  '  devices [--days 30] [--kit <키트 원본>] [--project <폴더>] [--no-transcripts] [--by-model] [--json]  (장치 전체 셈, --by-model이면 막음 기록을 세션의 메인 모델로 갈라 사람 말 100번당 막음을 모델끼리 견준 표만(사람 말이 가장 많은 모델이 기준), --project면 그 프로젝트 .claude에 깐 훅, 스킬, 정의만 그 프로젝트 대화 기록으로 셈: 훅과 훅 안 판정, 커밋 훅, 스킬, 정의, 부품마다 막음(기록, 대화 기록), 헛막음 후보, 막힌 뒤 다른 입력으로 낸 수, 알림, 승인 창, 고친 횟수(고침 기록/커밋), 마지막 쓰인 날과 실마리. 목록은 등록과 파일에서 뽑는다. 판정은 RETRO 「규칙 점검」과 「막는 장치 효과 보기」로 사람이 한다)',
+  '  exp list  |  exp due [--count] [--now <ISO>]  (볼 때가 된 실험마다 시작 전 같은 길이 구간과 시작 뒤 구간의 score를 나란히 찍음. --count는 건수만)  |  exp close --id <번호> --result 남김|되돌림|더봄|"못 가름" --memo "<숫자 요지>" [--check "<기대> | <전> | <뒤> | <채움, 못 채움, 못 잼 가운데 하나>"]...',
+  '  실험 판정 기준: 기대한 숫자가 나아지고 다른 숫자(되돌림, 토큰, replies로 센 지적)가 나빠지지 않으면 남김, 나빠지면 되돌림(바꾼 것을 걷음), 표본이 작거나 못 재면(전후 구간 사람 말이 20 아래, 다른 실험과 겹침) 더봄 한 번(--days만큼 더 본 뒤 다시 due에 뜸), 그래도 모르면 못 가름(바꾼 것은 두되 효과를 모름).',
   'budget end는 실제가 어림의 --over배 이상이면 넘음, --under배 이하면 덜 듦으로 적고, 이 둘이면 원인을 --cause나 budget cause로 남긴다. 세션을 못 찾으면 --session <id>를 준다.',
   '시작과 끝의 짝이 안 맞은 작업은 budget list에 열린 작업으로 보이니 같은 이름을 다시 쓰려면 먼저 끝낸다. unused와 asks는 회고 준비가 돌려 지울 후보와 질문 수를 보는 것이라 메인이 평소에 부르지 않는다.',
   '토큰은 입력, 캐시 쓰기, 캐시 읽기, 출력의 합이다. 시간은 사용자를 기다린 시간을 뺀 초다. 기록은 기록 폴더(subagent-retro.js --where)에 쌓인다.',
@@ -118,7 +134,7 @@ const timeFlag = (flags, key, fallback) => {
 };
 
 const cell = (v) => String(v ?? '').replace(/[\t\r\n]+/g, ' ').trim();
-// 기록의 시각 칸(Z와 +0900이 섞임)이 since(밀리초) 이후인지 시각을 풀어서 견준다. 글자로 견주면 +0900 기록이 9시간 어긋난다(2026-11-08 판정).
+// 기록의 시각 칸(Z와 +0900이 섞임)이 since(밀리초) 이후인지 시각을 풀어서 견준다. 글자로 견주면 +0900 기록이 9시간 어긋난다.
 const atOrAfter = (label, sinceMs) => Date.parse(label ?? '') >= sinceMs;
 
 function readTsv(file, headFirst) {
@@ -135,18 +151,23 @@ const BUDGET_COLS = ['시각', '종류', '작업', '프로젝트', '세션', '�
 const budgetLine = (o) => BUDGET_COLS.map((k) => cell(o[k])).join('\t');
 const budgetRows = () => readTsv(BUDGET_FILE, '시각').map((c) => Object.fromEntries(BUDGET_COLS.map((k, i) => [k, c[i] ?? ''])));
 
+// id가 없으면 이 명령을 부른 세션(CLAUDE_CODE_SESSION_ID)을 먼저 쓰고, 그 환경 변수가 없거나 대화 기록이 없을 때만 같은 프로젝트에서 가장 최근에 바뀐 세션으로 짐작한다(guessed).
+// 왜: 최근 세션으로만 고르면 한 프로젝트에 세션 여럿이 함께 돌 때 남의 세션이 적힌다(실제가 어림의 0.07배로 찍힘).
 function findSession({ id, project }) {
   const sessions = listSessions();
   if (id) return sessions.find((s) => s.id === id) ?? null;
-  const root = projectRoot(project);
-  return (
+  const own = process.env.CLAUDE_CODE_SESSION_ID;
+  const mine = own && sessions.find((s) => s.id === own);
+  if (mine) return mine;
+  const guess = (
     sessions
       .sort((a, b) => b.mtime - a.mtime)
       .find((s) => {
         const cwd = sessionCwd(s.file);
-        return cwd && projectRoot(cwd) === root;
+        return cwd && sameProject(cwd, project);
       }) ?? null
   );
+  return guess && { ...guess, guessed: true };
 }
 
 const sumCounts = (counts, rates) => {
@@ -186,9 +207,9 @@ export function measureWindow(session, from, to, rates) {
     const timing = analyzeTranscript(tapFile);
     const subDir = path.join(session.dir, session.id, 'subagents');
     const sub = { tokens: 0, cost: 0, unknown: 0 };
-    const subFiles = fs.existsSync(subDir) ? fs.readdirSync(subDir).filter((f) => /^agent-.*\.jsonl$/.test(f)) : [];
+    const subFiles = agentTranscripts(subDir);
     for (const f of subFiles) {
-      const u = windowUsage(path.join(subDir, f), from, to, rates);
+      const u = windowUsage(f, from, to, rates);
       for (const k of Object.keys(sub)) sub[k] += u[k];
     }
     const wall = timing?.total ?? 0;
@@ -212,9 +233,9 @@ const ratio = (actual, est) => (est > 0 ? `${(actual / est).toFixed(2)}배` : '-
 const money = (v) => `$${Number(v).toFixed(2)}`;
 
 // 같은 프로젝트에서 최근 끝난 작업(최대 5건, 3건 이상일 때만)의 실제 토큰 중앙값의 10분의 1보다 작은 어림을 찾는다.
-// 까닭: 실무자 몫만 어림해 실제(세션 누적)가 수십 배 넘는 일이 문장 규칙 뒤에도 37번 되풀이됐다(2026-10-31~11-03, 걸린 37건 모두 실제 2배 넘음, 오탐 0).
+// 까닭: 실무자 몫만 어림해 실제(세션 누적)가 수십 배 넘는 일이 문장 규칙 뒤에도 37번 되풀이됐다.
 export function tooLowEstimate(rows, project, tokens) {
-  const recent = rows.filter((r) => r['종류'] === '끝' && r['프로젝트'] === project && Number(r['실제 토큰']) > 0).slice(-5);
+  const recent = rows.filter((r) => r['종류'] === '끝' && sameProject(r['프로젝트'], project) && Number(r['실제 토큰']) > 0).slice(-5);
   if (recent.length < 3) return null;
   const vals = recent.map((r) => Number(r['실제 토큰'])).sort((a, b) => a - b);
   const mid = Math.floor(vals.length / 2);
@@ -239,7 +260,7 @@ function budgetStart(flags) {
     );
   const at = new Date(timeFlag(flags, 'at', Date.now())).toISOString();
   appendWithHeader(BUDGET_FILE, BUDGET_COLS.join('\t'), [budgetLine({ 시각: at, 종류: '시작', 작업: id, 프로젝트: project, 세션: session?.id ?? '', '어림 토큰': tokens, '어림 초': secs })]);
-  console.log(`시작: ${id} 어림 ${tokens.toLocaleString('en-US')}토큰 ${secs}초, 세션 ${session ? session.id.slice(0, 8) : '찾지 못함(끝낼 때 --session 필요)'}`);
+  console.log(`시작: ${id} 어림 ${tokens.toLocaleString('en-US')}토큰 ${secs}초, 세션 ${session ? `${session.id.slice(0, 8)}${session.guessed ? '(같은 프로젝트의 최근 세션으로 짐작함, 다르면 끝낼 때 --session)' : ''}` : '찾지 못함(끝낼 때 --session 필요)'}`);
 }
 
 // 시작 줄 뒤에 같은 작업의 끝 줄이 없는 것만 열린 작업이다.
@@ -304,7 +325,7 @@ function budgetEnd(flags) {
   if (row['비용 모름'] > 0) console.log(`요율표에 없는 모델의 응답 ${row['비용 모름']}건은 비용에서 빠졌습니다(rates.json에 모델을 넣으세요).`);
   console.log(`판정: ${verdict}`);
   const flagged = /넘음|덜 듦/.test(verdict);
-  // 까닭: 비싸게 성공한 일은 지적이 없어 회고 신호에 안 잡히므로, 끝날 때 기계로 바꿀 길을 찾게 한다(2026-11-06 사용자 지시).
+  // 까닭: 비싸게 성공한 일은 지적이 없어 회고 신호에 안 잡히므로, 끝날 때 기계로 바꿀 길을 찾게 한다.
   if (/토큰 넘음|시간 넘음/.test(verdict)) console.log(`예산을 넘긴 일입니다. 끝내기 전에 기계로 바꾸거나 싸게 할 길을 하나 이상 찾아 바로 시험하거나 제안 목록에 올리세요(GUIDE 「기록과 회고」 예산).`);
   if (flagged && !cause) console.log(`원인 칸이 비었습니다. 다음 어림에 쓰도록 남기세요: ${BIN} budget cause --id ${id} --text "<원인>"`);
 }
@@ -385,12 +406,12 @@ function lint(flags) {
 // 짝 시험
 
 const PAIR_FILE = path.join(RECORDS_DIR, 'pair-trials.tsv');
-const PAIR_COLS = ['시각', '칸', '입력', '정의 A', '비용 A', '품질 A', '정의 B', '비용 B', '품질 B', '메모'];
+const PAIR_COLS = ['시각', '칸', '입력', '정의 A', '비용 A', '품질 A', '정의 B', '비용 B', '품질 B', '메모', '에이전트 A', '에이전트 B'];
 const QUALITIES = ['통과', '모자람', '실패'];
 const pairRows = () => readTsv(PAIR_FILE, '시각').map((c) => Object.fromEntries(PAIR_COLS.map((k, i) => [k, c[i] ?? ''])));
 
 function pairAdd(flags) {
-  const row = { 시각: new Date().toISOString(), 칸: need(flags, 'cell'), 입력: need(flags, 'task'), '정의 A': need(flags, 'a'), '정의 B': need(flags, 'b'), 메모: one(flags, 'memo') ?? '' };
+  const row = { 시각: new Date().toISOString(), 칸: need(flags, 'cell'), 입력: need(flags, 'task'), '정의 A': need(flags, 'a'), '정의 B': need(flags, 'b'), 메모: one(flags, 'memo') ?? '', '에이전트 A': one(flags, 'agent-a') ?? '', '에이전트 B': one(flags, 'agent-b') ?? '' };
   for (const side of ['a', 'b']) {
     const S = side.toUpperCase();
     const c = Number(need(flags, `cost-${side}`));
@@ -403,6 +424,7 @@ function pairAdd(flags) {
   if (row['정의 A'] === row['정의 B']) fail('--a와 --b가 같은 정의입니다.');
   appendWithHeader(PAIR_FILE, PAIR_COLS.join('\t'), [PAIR_COLS.map((k) => cell(row[k])).join('\t')]);
   console.log(`짝 시험을 적었습니다: ${row['칸']} ${row['정의 A']} 대 ${row['정의 B']}`);
+  if (!row['에이전트 A'] || !row['에이전트 B']) console.log('에이전트가 빠져 회고의 「(고정)」 칸 짝 시험 판정은 이 줄을 세지 않습니다. 키트 정의끼리의 짝이면 --agent-a와 --agent-b를 주어 다시 적으세요.');
 }
 
 const median = (xs) => {
@@ -444,7 +466,7 @@ function pairList(flags) {
     ],
     2
   );
-  console.log('\n읽는 법: 둘 다 통과와 싼 쪽만 통과가 건수를 거의 채우면 싼 쪽으로 내려도 품질이 같다는 뜻이다. 비싼 쪽만 통과가 있으면 싼 쪽이 그 입력을 놓친 것이니 건수가 쌓일 때까지 내리지 않는다.');
+  console.log('\n읽는 법: 둘 다 통과와 싼 쪽만 통과가 건수를 거의 채우면 싼 쪽으로 내려도 품질이 같다는 뜻이다. 비싼 쪽만 통과가 있으면 싼 쪽이 그 입력을 놓친 것이다. 모델 버전을 가리지 않은 모음이라, 「(고정)」 칸을 내릴지는 회고 출력의 짝 시험 판정을 따른다.');
 }
 
 // 안 쓰는 매뉴얼
@@ -474,13 +496,7 @@ async function grepLines(root, patterns, onLine) {
   if (!hasRg()) {
     const re = new RegExp(patterns.join('|'));
     for (const f of walkFiles(root, (n) => n.endsWith('.jsonl'))) {
-      let text;
-      try {
-        text = fs.readFileSync(f, 'utf8');
-      } catch {
-        continue;
-      }
-      for (const line of text.split(/\r?\n/)) if (line && re.test(line)) onLine(line);
+      try { for (const line of require('./fileLines.cjs').fileLines(f)) if (line && re.test(line)) onLine(line); } catch { /* 못 읽는 파일은 넘김 */ }
     }
     return;
   }
@@ -647,11 +663,11 @@ async function unused(flags) {
   ];
   if (items.length === 0) return console.log('찾을 매뉴얼이 없습니다(폴더 인자를 확인하세요).');
   const stat = await lastUses(items, PROJECTS_ROOT);
-  const files = walkFiles(PROJECTS_ROOT, (n) => n.endsWith('.jsonl'));
-  const oldest = files.length ? Math.min(...files.map((f) => fs.statSync(f).mtimeMs)) : null;
+  const files = walkFiles(PROJECTS_ROOT, (n) => n.endsWith('.jsonl')).map((f) => fs.statSync(f, { throwIfNoEntry: false })).filter(Boolean);
+  const oldest = files.length ? Math.min(...files.map((st) => st.mtimeMs)) : null;
   // 쉬다 돌아오면 달력 날짜만으로는 모두 안 쓴 것이 된다. 대화 기록이 남은 날(작업일)이 기간 안에 --work-days만큼 모일 때까지 기간을 뒤로 늘린다.
   const workDays = number(flags, 'work-days', 10);
-  const active = [...new Set(files.flatMap((f) => { const st = fs.statSync(f); return [st.mtimeMs, st.birthtimeMs].filter((t) => t > 0 && t <= now).map(localDate); }))].sort().reverse();
+  const active = [...new Set(files.flatMap((st) => [st.mtimeMs, st.birthtimeMs].filter((t) => t > 0 && t <= now).map(localDate)))].sort().reverse();
   const workCutoff = workDays <= 0 ? Infinity : active.length >= workDays ? Date.parse(active[workDays - 1]) : 0;
   const cutoff = Math.min(now - days * 86400000, workCutoff);
   const stale = items.filter((i) => stat.get(i).last === 0 || stat.get(i).last < cutoff).sort((a, b) => stat.get(a).last - stat.get(b).last || a.name.localeCompare(b.name));
@@ -672,13 +688,15 @@ const HEADING_LIKE = /^\s*(?:#+\s|---|\*\*[^*]+\*\*\s*[:：]?\s*(?:[（(][^)）]
 const EMPTY_ITEM = /^[\s\-*•·]*(?:없음|해당 없음|-)?\s*$/;
 
 // 최종 보고 글에서 「정할 것」 아래 질문 줄 수를 센다. 들여쓴 줄(선택지 a, b, c)은 질문 하나에 딸린 것이라 세지 않는다.
-export function countDecisionLines(text) {
+export const countDecisionLines = (text) => decisionLines(text).length;
+
+export function decisionLines(text) {
   const lines = text.split(/\r?\n/);
-  let count = 0;
+  const found = [];
   for (let i = 0; i < lines.length; i++) {
     const m = lines[i].match(DECISION_LABEL);
     if (!m) continue;
-    if (m[1] && !EMPTY_ITEM.test(m[1])) count++;
+    if (m[1] && !EMPTY_ITEM.test(m[1])) found.push(m[1]);
     let sawBlank = false;
     for (i++; i < lines.length; i++) {
       const line = lines[i];
@@ -692,10 +710,29 @@ export function countDecisionLines(text) {
       }
       sawBlank = false;
       if (line.match(/^\s*/)[0].length > 1 || EMPTY_ITEM.test(line)) continue;
-      count++;
+      found.push(line);
     }
   }
-  return count;
+  return found;
+}
+
+// 답이 올 때까지 보고마다 다시 올린 같은 질문을 가린다. 문장이 조금씩 바뀌어 다시 올라오므로 글자 두 개 묶음이 절반 넘게 겹치면 같은 질문으로 본다.
+const questionPairs = (line) => {
+  const s = line.replace(/https?:\S+/g, '').replace(/\((?:올릴 것|반박 검토)[^)]*\)?/g, '').replace(/[^가-힣a-zA-Z]/g, '').slice(0, 60);
+  return new Set(Array.from({ length: Math.max(0, s.length - 1) }, (_, i) => s.slice(i, i + 2)));
+};
+// 한 보고 안의 비슷한 두 질문은 서로 다른 질문이므로 앞 보고의 질문과만 견준다. reports는 보고마다의 질문 줄 배열이다.
+export function countRepeatedQuestions(reports) {
+  const seen = [];
+  let repeated = 0;
+  for (const lines of reports) {
+    const now = lines.map(questionPairs);
+    for (const a of now) {
+      if (seen.some((b) => a.size > 0 && (2 * [...a].filter((x) => b.has(x)).length) / (a.size + b.size) >= 0.5)) repeated++;
+    }
+    seen.push(...now);
+  }
+  return repeated;
 }
 
 // 대화 한 번(사용자 입력 하나)의 마지막 어시스턴트 글이 최종 보고다.
@@ -751,9 +788,9 @@ export function countAskWindowQuestions(file) {
 const NO_COMPANY = '회사 규칙 없음';
 
 async function asks(flags) {
-  const now = timeFlag(flags, 'now', Date.now());
+  const now = timeFlag(flags, 'until', timeFlag(flags, 'now', Date.now()));
   const since = timeFlag(flags, 'since', now - 30 * 86400000);
-  const projectFilter = one(flags, 'project') ? projectRoot(one(flags, 'project')) : null;
+  const projectFilter = one(flags, 'project') ? canonicalProject(one(flags, 'project')) : null;
   const askFile = one(flags, 'asks-file') ?? path.join(CLAUDE_DIR, 'permission-asks.jsonl');
   const days = new Map();
   const day = (t) => {
@@ -765,10 +802,12 @@ async function asks(flags) {
   const hasCompany = lockApi.hasBundle('company');
   const windowForm = userSettings.readUserSettings().values.choiceForm === '질문 창';
   let sessions = 0;
+  let repeated = 0;
   for (const s of listSessions().filter((x) => x.mtime >= since)) {
+    const asked = [];
     if (projectFilter) {
       const cwd = sessionCwd(s.file);
-      if (!cwd || projectRoot(cwd) !== projectFilter) continue;
+      if (!cwd || !sameProject(cwd, projectFilter)) continue;
     }
     sessions++;
     for (const r of finalReports(s.file)) {
@@ -777,10 +816,12 @@ async function asks(flags) {
       const g = day(t);
       g.reports++;
       if (!hasCompany) continue;
-      const n = countDecisionLines(r.text);
-      if (n > 0) g.asked++;
-      g.lines += n;
+      const found = decisionLines(r.text);
+      if (found.length > 0) g.asked++;
+      g.lines += found.length;
+      asked.push(found);
     }
+    repeated += countRepeatedQuestions(asked);
     if (windowForm) {
       for (const a of countAskWindowQuestions(s.file)) {
         const t = Date.parse(a.ts);
@@ -805,10 +846,11 @@ async function asks(flags) {
       }
       const t = Date.parse(d.ts);
       if (!(t >= since && t <= now)) continue;
-      if (projectFilter && (typeof d.cwd !== 'string' || projectRoot(d.cwd) !== projectFilter)) continue;
-      // 막는 훅이 Claude에게 거절만 돌려준 줄(rm-guard:deny, rm-guard:trash)은 사용자 화면에 창이 뜨지 않아 따로 센다.
-      // 왜: 거절까지 확인 창으로 세어 창 수가 실제보다 많이 찍혔다(11-08 검토). 전제: 훅 이름 끝의 :deny, :trash는 거절 표시다.
-      if (/:(?:deny|trash)$/.test(d.hook ?? '')) {
+      if (projectFilter && (typeof d.cwd !== 'string' || !sameProject(d.cwd, projectFilter))) continue;
+      // 막는 훅이 Claude에게 거절만 돌려준 줄(rm-guard:deny, :trash, :dollar, 거절만 내는 wait-loop-guard)은 사용자 화면에 창이 뜨지 않아 따로 센다.
+      // 왜: 거절까지 확인 창으로 세어 창 수가 실제보다 많이 찍혔다. wait-loop-guard는 꼬리표 없이 적혀 거절이 확인 창으로 섞였다.
+      // 전제: 거절 줄을 가르는 법은 deviceCensus.js isDenyRecord 한 곳에 둔다(장치 표와 같은 셈).
+      if (isDenyRecord(d.hook)) {
         refused.set(d.hook, (refused.get(d.hook) ?? 0) + 1);
         continue;
       }
@@ -822,8 +864,9 @@ async function asks(flags) {
         byTarget.set(k, (byTarget.get(k) ?? 0) + 1);
       }
     }
-  } else console.log(`확인 창 기록이 없습니다: ${askFile}`);
+  } else if (flags.json === undefined) console.log(`확인 창 기록이 없습니다: ${askFile}`);
   const all = [...days.values()].reduce((a, g) => ({ reports: a.reports + g.reports, asked: a.asked + g.asked, lines: a.lines + g.lines, asks: a.asks + g.asks, windowQ: a.windowQ + (g.windowQ ?? 0) }), { reports: 0, asked: 0, lines: 0, asks: 0, windowQ: 0 });
+  if (flags.json !== undefined) return console.log(JSON.stringify({ sessions, reports: all.reports, decisionLines: hasCompany ? all.lines : null, askWindows: askTotal, questionWindows: all.windowQ, repeatedQuestions: hasCompany ? repeated : null, questions: (hasCompany ? all.lines : 0) + askTotal + all.windowQ }));
   const cell = (v) => (hasCompany ? v : NO_COMPANY);
   console.log(`기간: ${localDate(since)} 이후, 세션 ${sessions}개${projectFilter ? `, 프로젝트 ${projectFilter}` : ''}`);
   const head = ['날짜', '최종 보고', '정할 것 있는 보고', '정할 것 줄', '확인 창'];
@@ -832,6 +875,7 @@ async function asks(flags) {
   printTable([head, ...[...days].sort((a, b) => a[0].localeCompare(b[0])).map(([k, g]) => row(k, g)), row('합계', all)], 1);
   if (!hasCompany) console.log(`\n사용자에게 온 질문: 정할 것 ${NO_COMPANY} + 확인 창 ${askTotal}건${windowForm ? ` + 질문 창 ${all.windowQ}건` : ''} = ${askTotal + all.windowQ}건`);
   else console.log(`\n사용자에게 온 질문: 정할 것 ${all.lines}줄 + 확인 창 ${askTotal}건${windowForm ? ` + 질문 창 ${all.windowQ}건` : ''} = ${all.lines + askTotal + all.windowQ}건 (정할 것이 있는 보고 ${all.asked}건당 평균 ${all.asked ? (all.lines / all.asked).toFixed(2) : '-'}줄)`);
+  if (hasCompany && all.lines) console.log(`그 가운데 같은 세션에서 다시 올린 같은 질문: ${repeated}줄(글자 겹침 어림), 처음 올린 질문 ${all.lines - repeated}줄`);
   if (byHook.size) console.log(`확인 창을 띄운 훅: ${[...byHook].sort((a, b) => b[1] - a[1]).map(([h, n]) => `${h} ${n}`).join(', ')}`);
   if (byTarget.size) console.log(`바깥 도구 창의 대상(도구 대상): ${[...byTarget].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(', ')}`);
   if (refused.size) console.log(`창이 아닌 거절(Claude만 받음, 위 수에서 뺌): ${[...refused].map(([h, n]) => `${h} ${n}`).join(', ')}`);
@@ -845,7 +889,7 @@ function mcpTarget(d, sessionFiles) {
   if (!targetCache.has(file)) {
     const calls = [];
     try {
-      for (const line of splitLines(fs.readFileSync(file, 'utf8'))) {
+      for (const line of fileLines(file)) {
         if (!line.includes('"tool_use"') || !line.includes('mcp__')) continue;
         let o;
         try { o = JSON.parse(line); } catch { continue; }
@@ -924,7 +968,7 @@ function docs(flags) {
     for (const f of files) {
       try { lines += splitLines(fs.readFileSync(path.join(repo, f), 'utf8')).length; } catch { /* 지워진 파일 */ }
     }
-    // git이 보지 않는 문서도 센다. 진행 기록과 임시 산출물이 커밋 없이 쌓여 늘기만 하는 것을 놓치지 않게(검수 3회차 13번).
+    // git이 보지 않는 문서도 센다. 진행 기록과 임시 산출물이 커밋 없이 쌓여 늘기만 하는 것을 놓치지 않게.
     // 의존성, 플러그인, 키트 사본, 백업, 다른 워크트리는 우리가 쓴 문서가 아니거나 같은 문서의 사본이라 뺀다.
     const outside = (extra) => {
       const fs2 = splitLines(git(['ls-files', '--others', ...extra, '--exclude-standard', '--', '*.md'])).filter((f) => !/(?:^|\/)(?:node_modules|\.git|vendor|plugins|\.kit-base|worktrees|[^/]*-backup-[^/]*)\//.test(f));
@@ -955,7 +999,7 @@ export function userTurns(file) {
     const c = d.message?.content;
     if (d.type !== 'user' || !d.message || d.isMeta) continue;
     const text = typeof c === 'string' ? c : Array.isArray(c) && !c.some((x) => x?.type === 'tool_result') ? c.filter((x) => x?.type === 'text').map((x) => x.text).join('\n') : '';
-    if (!text.trim() || /^\s*(?:<(?:system-reminder|command-|local-command|task-notification|teammate-message|artifact-content)|Another Claude session sent|This session is being continued|\/compact)/.test(text)) continue;
+    if (!text.trim() || /^\s*(?:<(?:system-reminder|command-|local-command|task-notification|teammate-message|artifact-content)|Another Claude session sent|This session is being continued|\/compact|\[총괄\]|총괄\s*:)/.test(text)) continue;
     out.push({ text, ts: d.timestamp });
   }
   return out;
@@ -1006,26 +1050,32 @@ function docNet(repo, days) {
 }
 
 // ⑤ 장치 층: 깐 훅 수, 늘 읽는 글자, 훅이 대화에 넣은 글자, 한 번도 걸리지 않은 훅을 재고 앞 값과 견준다.
-// 왜: 장치가 늘 때마다 막은 수만 보면 장치 층 전체가 커지는 것이 안 보인다(대표 지시 2026-11-08). 전제: 훅 글자 수는 감싸개(kit-hook.cjs)가 hook-output.tsv에 남기므로 감싸개를 거치지 않는 훅은 세지 않는다.
+// 왜: 장치가 늘 때마다 막은 수만 보면 장치 층 전체가 커지는 것이 안 보인다. 전제: 훅 글자 수는 감싸개(kit-hook.cjs)가 hook-output.tsv에 남기므로 감싸개를 거치지 않는 훅은 세지 않는다.
 const DEVICE_HISTORY = path.join(RECORDS_DIR, 'device-layer-history.tsv');
 
-// settings.json의 훅 수(이벤트별)와 감싸개 이름표.
-export function hookCensus(settings) {
+// settings.json의 훅 수(이벤트별)와 감싸개 이름표. configDir를 주면 설정 폴더 밖 도구의 훅은 devices와 같은 기준으로 빼고 outside로만 센다.
+export function hookCensus(settings, configDir) {
+  let outside = 0;
   const byEvent = {};
   const names = [];
   for (const [event, groups] of Object.entries(settings?.hooks ?? {})) {
     for (const g of Array.isArray(groups) ? groups : []) {
       for (const h of Array.isArray(g?.hooks) ? g.hooks : []) {
+        if (configDir && parseHookCommand(String(h?.command ?? ''), configDir).outside) {
+          outside++;
+          continue;
+        }
         byEvent[event] = (byEvent[event] ?? 0) + 1;
         const m = /kit-hook\.cjs"?\s+(\S+)\s/.exec(String(h?.command ?? ''));
         if (m) names.push(m[1]);
       }
     }
   }
-  return { byEvent, total: Object.values(byEvent).reduce((a, n) => a + n, 0), names: [...new Set(names)] };
+  return { byEvent, total: Object.values(byEvent).reduce((a, n) => a + n, 0), names: [...new Set(names)], outside };
 }
 
 // 늘 읽는 글자: 설정 폴더의 CLAUDE.md, rules/*.md, 그것들이 @로 부르는 문서(재귀).
+// 머리에 paths:가 있는 규칙은 그 경로의 파일을 열 때만 읽히니 센 대상이 아니다(claudeMdTidy의 줄 수 셈과 같은 판정, 11-20: 경로 규칙 여섯 3,724자가 섞여 상한을 실제보다 일찍 채웠다).
 export function alwaysReadChars(dir) {
   const seen = new Map();
   const visit = (file) => {
@@ -1039,7 +1089,7 @@ export function alwaysReadChars(dir) {
   };
   visit(path.join(dir, 'CLAUDE.md'));
   const rules = path.join(dir, 'rules');
-  if (fs.existsSync(rules)) for (const n of fs.readdirSync(rules).sort()) if (n.endsWith('.md')) visit(path.join(rules, n));
+  if (fs.existsSync(rules)) for (const n of fs.readdirSync(rules).sort()) if (n.endsWith('.md') && !hasPathsFrontmatter(fs.readFileSync(path.join(rules, n), 'utf8'))) visit(path.join(rules, n));
   return { total: [...seen.values()].reduce((a, n) => a + n, 0), files: seen.size };
 }
 
@@ -1056,14 +1106,14 @@ export function outputByHook(rows) {
   return m;
 }
 
-// 뺄 후보를 띄우려면 기록이 이 날수는 쌓여 있어야 한다. 하루치로 훅 11개를 띄운 일이 있었다(11-08).
+// 뺄 후보를 띄우려면 기록이 이 날수는 쌓여 있어야 한다. 하루치로 훅 11개를 띄운 일이 있었다.
 const MIN_DEVICE_DAYS = 7;
 // 한 세션에서 이만큼 넘게 같은 장치가 막으면 비율이 절반 아래여도 좁힐 후보다(결정 대조가 한 세션 46번 막았는데 비율은 43%라 빠졌다).
 const SESSION_MAX_BLOCKS = 10;
 // 하루치로 나눌 때 기간의 바닥(일). 바닥이 1일이면 하루보다 짧은 구간은 합계가 그대로 하루 평균이 되어, 시간만 흘러도 늘어난 것으로 찍힌다.
 const RATE_FLOOR_DAYS = 1 / 24;
 
-function deviceLayer({ sinceLabel, since, now, caught, narrow, record }) {
+function deviceLayer({ sinceLabel, since, now, caught, narrow, record, humanTimes = [] }) {
   console.log('\n⑤ 장치 층');
   let settings = null;
   try {
@@ -1071,14 +1121,16 @@ function deviceLayer({ sinceLabel, since, now, caught, narrow, record }) {
   } catch {
     // 설정이 없거나 깨졌으면 훅 수는 0으로 둔다.
   }
-  const census = hookCensus(settings);
+  const census = hookCensus(settings, CLAUDE_DIR);
   const reading = alwaysReadChars(CLAUDE_DIR);
-  console.log(`  깐 훅 ${census.total}개${Object.entries(census.byEvent).map(([e, n]) => ` ${e} ${n}`).join(',')} (감싸개를 거치는 훅 ${census.names.length}개)`);
+  console.log(`  깐 훅 ${census.total}개${Object.entries(census.byEvent).map(([e, n]) => ` ${e} ${n}`).join(',')} (감싸개를 거치는 훅 ${census.names.length}개, 바깥 도구 훅 ${census.outside}개는 뺐다)`);
   console.log(`  늘 읽는 글자: ${reading.total} (설정 폴더 CLAUDE.md, rules, @로 부르는 문서 ${reading.files}개)`);
 
   const outFile = path.join(RECORDS_DIR, 'hook-output.tsv');
   const rows = readTsv(outFile, '시각').filter((c) => atOrAfter(c[0], since));
   let injectedPerDay = null;
+  // 하루 합계는 일의 양을 따라 오르내려 상한과 견주지 않고, 상한은 사람 말당 값으로 본다(config.json conditions.caps.injectedCharsPerHuman).
+  let injectedPerHuman = null;
   const fired = new Set();
   let windowLabel = sinceLabel;
   let windowStart = since;
@@ -1098,7 +1150,9 @@ function deviceLayer({ sinceLabel, since, now, caught, narrow, record }) {
     const total = [...by.values()].reduce((a, e) => a + e.chars, 0);
     const effDays = Math.max(RATE_FLOOR_DAYS, (now - windowStart) / 86400000);
     injectedPerDay = Math.round(total / effDays);
-    console.log(`  훅이 대화에 넣은 글자: 합계 ${total}, 하루 평균 ${injectedPerDay} (${windowLabel}부터 ${effDays.toFixed(2)}일)`);
+    const humans = humanTimes.filter((t) => t >= windowStart && t <= now).length;
+    injectedPerHuman = humans ? Math.round(total / humans) : null;
+    console.log(`  훅이 대화에 넣은 글자: 합계 ${total}, 하루 평균 ${injectedPerDay} (${windowLabel}부터 ${effDays.toFixed(2)}일), 사람 말당 ${injectedPerHuman ?? '-'} (사람 말 ${humans}번)`);
     for (const [h, e] of [...by].sort((a, b) => b[1].chars - a[1].chars)) console.log(`    ${h}: ${e.runs}번, ${e.chars}자`);
     for (const h of by.keys()) fired.add(h);
   }
@@ -1123,26 +1177,27 @@ function deviceLayer({ sinceLabel, since, now, caught, narrow, record }) {
   if (!prev) console.log('  앞 값: 없음(--record로 남기면 다음 회고부터 견준다)');
   else {
     const num = (v) => (v === undefined || v === '' ? null : Number(v));
-    const p = { hooks: Number(prev[1]), reading: Number(prev[2]), injected: num(prev[3]), caught: num(prev[4]), days: num(prev[5]) };
+    const p = { hooks: Number(prev[1]), reading: Number(prev[2]), injected: num(prev[3]), caught: num(prev[4]), days: num(prev[5]), perHuman: num(prev[6]) };
     const rated = p.days !== null && Number.isFinite(p.days) && p.days > 0;
     const perDay = (n, dd) => (n === null || !Number.isFinite(n) ? null : Math.round(n / dd));
     const caughtNow = perDay(now5.caught, now5.days);
     const caughtPrev = rated ? perDay(p.caught, p.days) : null;
     const d = (a, b) => (a === null || b === null || !Number.isFinite(a) || !Number.isFinite(b) ? '비교 불가' : `${b - a >= 0 ? '+' : ''}${b - a}`);
     const noDays = rated ? '' : ', 앞 값에 기간이 없어 하루치는 견주지 않음';
-    console.log(`  앞 값(${prev[0]})과 견줌: 훅 ${p.hooks} → ${now5.hooks} (${d(p.hooks, now5.hooks)}), 늘 읽는 글자 ${p.reading} → ${now5.reading} (${d(p.reading, now5.reading)}), 하루 넣은 글자 ${rated ? p.injected ?? '-' : '-'} → ${now5.injected ?? '-'} (${d(rated ? p.injected : null, now5.injected)}), 하루 잡은 수 ${caughtPrev ?? '-'} → ${caughtNow ?? '-'} (${d(caughtPrev, caughtNow)})${noDays}`);
+    console.log(`  앞 값(${prev[0]})과 견줌: 훅 ${p.hooks} → ${now5.hooks} (${d(p.hooks, now5.hooks)}), 늘 읽는 글자 ${p.reading} → ${now5.reading} (${d(p.reading, now5.reading)}), 하루 넣은 글자 ${rated ? p.injected ?? '-' : '-'} → ${now5.injected ?? '-'} (${d(rated ? p.injected : null, now5.injected)}), 사람 말당 넣은 글자 ${p.perHuman ?? '-'} → ${injectedPerHuman ?? '-'} (${d(p.perHuman, injectedPerHuman)}), 하루 잡은 수 ${caughtPrev ?? '-'} → ${caughtNow ?? '-'} (${d(caughtPrev, caughtNow)})${noDays}`);
     const grew = [];
     if (now5.hooks > p.hooks) grew.push('훅 수');
     if (now5.reading > p.reading) grew.push('늘 읽는 글자');
     if (rated && p.injected !== null && now5.injected !== null && now5.injected > p.injected * 1.1) grew.push('훅이 넣는 글자');
+    if (p.perHuman !== null && Number.isFinite(p.perHuman) && injectedPerHuman !== null && injectedPerHuman > p.perHuman * 1.1) grew.push('사람 말당 넣은 글자');
     if (grew.length) {
       const more = caughtPrev !== null && caughtNow !== null && caughtNow > caughtPrev;
       console.log(more ? `  늘어난 쪽: ${grew.join(', ')}. 잡은 수도 늘었다.` : `  늘어난 쪽: ${grew.join(', ')}. 잡은 수는 늘지 않았다: 좁히거나 빼거나 기계 검사(린트, 커밋 때 검사)로 옮길 후보로 올린다.`);
     } else console.log('  늘어난 쪽: 없음');
   }
   if (record) {
-    const line = [new Date(now).toISOString(), now5.hooks, now5.reading, now5.injected ?? '', now5.caught ?? '', now5.days.toFixed(3)].join('\t');
-    appendWithHeader(DEVICE_HISTORY, '시각\t훅 수\t늘 읽는 글자\t하루 넣은 글자\t잡은 수\t기간 일수', [line]);
+    const line = [new Date(now).toISOString(), now5.hooks, now5.reading, now5.injected ?? '', now5.caught ?? '', now5.days.toFixed(3), injectedPerHuman ?? ''].join('\t');
+    appendWithHeader(DEVICE_HISTORY, '시각\t훅 수\t늘 읽는 글자\t하루 넣은 글자\t잡은 수\t기간 일수\t사람 말당 넣은 글자', [line]);
     console.log(`  기록함: ${DEVICE_HISTORY}`);
   }
 }
@@ -1185,7 +1240,7 @@ async function waste(flags) {
     console.log(`  오탐 후보: ${show(split(true))}`);
     console.log(`  지시된 재시도 등 다른 이유: ${show(split(false))}`);
     // 장치마다 헛막음 후보(막힌 뒤 같은 입력을 그대로 다시 내 통과했거나, 답 끝 막음 뒤 고친 것 없이 한 줄만 단 것)를 막음과 견준다.
-    // 왜: 이유 열로만 가르면 「지시된 재시도」가 오탐에서 빠져 헛막음이 0건으로 찍혔다(11-08 검토). 전제: 다시 내서 그대로 통과한 막음은 그 차례에 잡은 것이 없다.
+    // 왜: 이유 열로만 가르면 「지시된 재시도」가 오탐에서 빠져 헛막음이 0건으로 찍혔다. 전제: 다시 내서 그대로 통과한 막음은 그 차례에 잡은 것이 없다.
     const rows = (f) => read(f).split('\n').map((l) => l.split('\t')).filter((c) => /^\d{4}-/.test(c[0] ?? '') && atOrAfter(c[0], since));
     const per = new Map();
     const get = (h) => per.get(h) ?? per.set(h, { blocks: 0, empty: 0, sessions: new Map() }).get(h);
@@ -1211,12 +1266,16 @@ async function waste(flags) {
   let reads = { calls: 0, chars: 0 };
   let conv = { turns: 0, repeats: 0, again: 0 };
   let sessions = 0;
+  // 사람 말 시각은 ⑤의 사람 말당 넣은 글자에 쓴다. 이어 연 세션이 앞 대화를 복사해도 한 번만 센다.
+  const human = new Map();
   for (const s of listSessions().filter((x) => x.mtime >= since)) {
     sessions++;
     const r = docReads(s.file);
     reads.calls += r.calls;
     reads.chars += r.chars;
-    const w = conversationWaste(userTurns(s.file).filter((t) => Date.parse(t.ts) >= since));
+    const turns = userTurns(s.file).filter((t) => Date.parse(t.ts) >= since);
+    for (const t of turns) human.set(`${t.ts}\t${t.text.slice(0, 80)}`, Date.parse(t.ts));
+    const w = conversationWaste(turns);
     conv = { turns: conv.turns + w.turns, repeats: conv.repeats + w.repeats, again: conv.again + w.again };
   }
   console.log(`\n② 문서 읽기 비용 (세션 ${sessions}개)\n  .md Read 호출 ${reads.calls}건, 읽은 글자 ${reads.chars}`);
@@ -1236,11 +1295,11 @@ async function waste(flags) {
 
   console.log(`\n④ 대화 낭비\n  사용자 차례 ${conv.turns}개 가운데 같은 말 되풀이 ${conv.repeats}개, 「다시」 꼴 ${conv.again}개`);
 
-  deviceLayer({ sinceLabel, since, now, caught, narrow, record: flags.record !== undefined });
+  deviceLayer({ sinceLabel, since, now, caught, narrow, record: flags.record !== undefined, humanTimes: [...human.values()] });
 }
 
 // 장치 전체 셈. 목록은 등록(settings.json, 깐 상태 기록)과 파일(설정 폴더, 키트 원본)에서 뽑아 장치가 늘거나 줄어도 고치지 않는다.
-// 왜: 막는 장치 효과(waste ①)는 막은 장치만, unused는 스킬과 정의만 봐서, 쓰이지 않는 훅과 커밋 훅, 헛막음이 많은 판정을 한 표로 볼 수 없었다(11-10).
+// 왜: 막는 장치 효과(waste ①)는 막은 장치만, unused는 스킬과 정의만 봐서, 쓰이지 않는 훅과 커밋 훅, 헛막음이 많은 판정을 한 표로 볼 수 없었다.
 // 요율표 키 가운데 가장 높은 Opus. 메인 대화에 흔히 쓰는 모델이라 「모두 메인 모델로 보냈다면」의 기준으로 쓴다.
 export function highestOpus(rateKeys) {
   let best = null;
@@ -1255,7 +1314,7 @@ export function highestOpus(rateKeys) {
 // 실제 모델 요율과 기준 모델 요율로 함께 셈한다. 캐시 쓰기는 기록에서 5분과 1시간이 갈리지 않아 양쪽 모두 5분 요율로 셈한다.
 export function routingSavings(rows, rates, base, since = '') {
   const out = { count: 0, unknown: 0, actual: 0, baseline: 0, from: null, to: null, byModel: {} };
-  for (const c of rows) {
+  for (const c of lastCostRows(rows)) {
     if (since && c[0] < since) continue;
     const [input, write, read, output] = c.slice(8, 12).map((v) => Number(v) || 0);
     const counts = { model: c[5], input, write5m: write, write1h: 0, read, output };
@@ -1293,6 +1352,66 @@ function savingsCmd(flags) {
   console.log('같은 토큰을 기준 모델 요율로 다시 셈한 값이라, 낮은 모델이 토큰을 더 쓴 몫과 품질 차이는 들지 않습니다. 메인 대화에서 아낀 몫도 들지 않습니다.');
 }
 
+async function conditionsData(flags) {
+  const weeks = number(flags, 'weeks', 4);
+  if (!Number.isInteger(weeks) || weeks < 1) fail(`--weeks는 1 이상의 정수여야 합니다: ${weeks}`);
+  const config = readJsonFile(path.join(CLAUDE_DIR, 'subagent-system', 'config.json')) ?? {};
+  const cond = config.conditions && typeof config.conditions === 'object' ? config.conditions : {};
+  const text = (f) => (fs.existsSync(path.join(RECORDS_DIR, f)) ? fs.readFileSync(path.join(RECORDS_DIR, f), 'utf8') : '');
+  const n = (v) => (v === '' || v === undefined || Number.isNaN(Number(v)) ? NaN : Number(v));
+  // project를 주면 그 프로젝트(워크트리 세션 포함)에서 난 줄만 센다. 장치 총량과 문서 합계, 체계 일 몫은 컴퓨터 전체 숫자라 거르지 않는다.
+  const pj = Array.isArray(flags.project) ? one(flags, 'project') : flags.project;
+  const project = pj ? canonicalProject(repoTop(path.resolve(pj)) ?? path.resolve(pj)) : '';
+  const mine = (p) => !project || sameProject(String(p ?? ''), project);
+  const fixes = parseFixes(text('fixes.tsv')).filter((f) => mine(f.project));
+  // 갈래 셈은 피드백 묶음 몫이라 깔려 있을 때만 부른다.
+  const trendFile = path.join(SELF_DIR, 'fixLogHelpers.js');
+  const stuck = fs.existsSync(trendFile) ? (await import(pathToFileURL(trendFile).href)).labelTrend(fixes, { weeks }).filter((t) => t.stuck).length : null;
+  return conditionScore({
+    // 비용 기록 열: 날짜, 프로젝트, 세션, agentId, 정의, 모델, effort, 설명(「일 종류: 요지」), …, 어림 비용(마지막). 사용 기록은 결과(여덟째 칸)만 읽는다.
+    workerCosts: readTsv(path.join(RECORDS_DIR, 'subagent-cost.tsv'), '날짜').filter((c) => mine(c[1])).map((c) => ({ date: c[0], agentId: c[3], kind: String(c[7] ?? '').split(/[:：]/)[0], cost: c[c.length - 1] })),
+    usage: readTsv(path.join(RECORDS_DIR, 'subagent-usage.tsv'), '날짜').filter((c) => mine(c[1])).map((c) => ({ date: c[0], result: c[7] })),
+    fixes,
+    stuck,
+    budget: budgetRows().filter((b) => mine(b['프로젝트'])),
+    rounds: readTsv(path.join(RECORDS_DIR, 'rounds.tsv'), '날짜').filter((c) => mine(c[1])).map((c) => ({ date: c[0], project: c[1], task: c[2], round: c[3] })),
+    deviceHistory: readTsv(DEVICE_HISTORY, '시각').map((c) => ({ at: c[0], hooks: n(c[1]), always: n(c[2]), injected: n(c[3]), days: n(c[5]), injectedPerHuman: n(c[6]) })),
+    healthTotals: readTsv(healthHistoryFile(RECORDS_DIR), '시각').filter((c) => c[1] === '합계').map((c) => ({ at: c[0], total: n(c[3]) })),
+    groups: Array.isArray(cond.groups) ? cond.groups.filter((g) => g && typeof g.name === 'string' && Array.isArray(g.labels)) : [],
+    caps: cond.caps && typeof cond.caps === 'object' ? cond.caps : {},
+    systemDirs: [CLAUDE_DIR, typeof config.kitSourcePath === 'string' ? config.kitSourcePath.trim() : ''].filter(Boolean),
+    weeks,
+  });
+}
+
+async function conditionsCmd(flags) {
+  const r = await conditionsData(flags);
+  if (flags.json) return console.log(JSON.stringify(r));
+  console.log(formatConditionScore(r).join('\n'));
+}
+
+function reviewYieldCmd(flags) {
+  const weeks = number(flags, 'weeks', 4);
+  const since = one(flags, 'since') ?? localDate(new Date(Date.now() - weeks * 7 * 86400000));
+  const project = one(flags, 'project');
+  const projectDir = project ? path.resolve(project) : '';
+  const dirsOf = new Map();
+  let allCost = 0;
+  const rows = [];
+  for (const c of lastCostRows(readTsv(path.join(RECORDS_DIR, 'subagent-cost.tsv'), '날짜'))) {
+    if (c[0] < since || (projectDir && !sameProject(path.resolve(c[1] ?? ''), projectDir))) continue;
+    const cost = Number(c[c.length - 1]);
+    if (Number.isFinite(cost)) allCost += cost;
+    if (!dirsOf.has(c[1])) dirsOf.set(c[1], projectTranscriptDirs(PROJECTS_ROOT, c[1] ?? ''));
+    const file = agentTranscript(dirsOf.get(c[1]), c[2], c[3]);
+    rows.push({ kind: String(c[7] ?? '').split(/[:：]/)[0].trim(), cost, report: file ? lastReport(file) : null });
+  }
+  const r = reviewYield(rows);
+  if (flags.json) return console.log(JSON.stringify({ since, allCost, ...r }));
+  console.log(`${since}부터${projectDir ? ` ${projectDir}` : ''}`);
+  console.log(formatReviewYield(r, { allCost, top: number(flags, 'top', 12) }));
+}
+
 async function devices(flags) {
   const now = Date.now();
   const days = number(flags, 'days', 30);
@@ -1300,17 +1419,28 @@ async function devices(flags) {
   const config = readJsonFile(path.join(CLAUDE_DIR, 'subagent-system', 'config.json')) ?? {};
   const kitGiven = one(flags, 'kit') ?? (typeof config.kitSourcePath === 'string' ? config.kitSourcePath.trim() : '');
   const kitDir = kitGiven && fs.existsSync(kitGiven) ? path.resolve(kitGiven) : '';
+  // --project를 주면 그 프로젝트에 깐 장치만 그 프로젝트의 대화 기록으로 센다(시스템 점검의 프로젝트 대상).
+  const projectGiven = one(flags, 'project');
+  const projectDir = projectGiven ? repoTop(path.resolve(projectGiven)) ?? path.resolve(projectGiven) : '';
+  const txRoots = projectDir ? projectTranscriptDirs(PROJECTS_ROOT, projectDir) : [PROJECTS_ROOT];
   const settings = readJsonFile(path.join(CLAUDE_DIR, 'settings.json'));
   const lock = lockApi.readLock(CLAUDE_DIR);
-  const inv = inventory({ configDir: CLAUDE_DIR, kitDir, settings, lock });
+  const globalInv = inventory({ configDir: CLAUDE_DIR, kitDir, settings, lock });
+  const inv = projectDir ? projectInventory(projectDir) : globalInv;
+  // 프로젝트 대상이면 설정 폴더 장치도 주인 가르기에만 넣어, 그 장치의 막음이 주인 없는 막음으로 섞이지 않고 한 줄로 따로 찍힌다.
+  const owners = projectDir ? [...inv.devices, ...globalInv.devices] : inv.devices;
+  const globalBlocks = new Map();
   let events = [];
   let scanned = 0;
   if (flags['no-transcripts'] === undefined) {
-    const files = candidateFiles(PROJECTS_ROOT, since);
+    const files = txRoots.flatMap((root) => candidateFiles(root, since));
     const seen = new Set();
     for (const f of files) {
       const scan = await scanTranscript(f, since);
-      events.push(...blockEvents(inv.devices, [scan], seen));
+      for (const e of blockEvents(owners, [scan], seen)) {
+        if (projectDir && e.owner && !inv.devices.includes(e.owner)) globalBlocks.set(e.owner.name, (globalBlocks.get(e.owner.name) ?? 0) + 1);
+        else events.push(e);
+      }
       scanned++;
     }
   }
@@ -1334,7 +1464,14 @@ async function devices(flags) {
   }
   const usage = new Map();
   if (items.length) {
-    const stat = await lastUses(items, PROJECTS_ROOT);
+    const stat = new Map();
+    for (const root of txRoots) {
+      for (const [item, s] of await lastUses(items, root)) {
+        const m = stat.get(item) ?? stat.set(item, { last: 0, count: 0 }).get(item);
+        m.count += s.count;
+        m.last = Math.max(m.last, s.last);
+      }
+    }
     for (const [item, s] of stat) {
       const [d, field] = key.get(item);
       const u = usage.get(`${d.kind}\t${d.name}`) ?? usage.set(`${d.kind}\t${d.name}`, { calls: 0, reads: 0, last: 0 }).get(`${d.kind}\t${d.name}`);
@@ -1344,28 +1481,66 @@ async function devices(flags) {
     }
   }
   const sinceIso = new Date(since).toISOString();
-  const commits = new Map(inv.devices.map((d) => [d, commitCount(d, { configDir: CLAUDE_DIR, kitDir, sinceIso })]));
+  const commits = new Map(inv.devices.map((d) => [d, commitCount(d, projectDir ? { configDir: projectDir, kitDir: '', sinceIso } : { configDir: CLAUDE_DIR, kitDir, sinceIso })]));
   const fixRows = parseFixes(fs.existsSync(FIXES_FILE) ? fs.readFileSync(FIXES_FILE, 'utf8') : '').filter((f) => Date.parse(f.at) >= since);
-  const t = tally({ devices: inv.devices, recordsDir: RECORDS_DIR, configDir: CLAUDE_DIR, since, events, fixRows, usage, commits });
+  // --by-model: 기간 안 세션마다 메인 모델을 읽어 막음 기록을 모델로 가른다(막음 글이 없는 세션도 사람 말을 세야 해서 모든 세션 파일을 읽고, 실무자 기록 폴더는 뺀다).
+  let byModel = null;
+  if (flags['by-model'] !== undefined) {
+    const sessions = new Map();
+    for (const root of txRoots) {
+      for (const f of walkFiles(root, (n) => n.endsWith('.jsonl'))) {
+        if (f.includes(`${path.sep}subagents${path.sep}`)) continue;
+        try {
+          if (fs.statSync(f).mtimeMs < since) continue;
+        } catch {
+          continue;
+        }
+        sessions.set(path.basename(f, '.jsonl'), await sessionModels(f, since));
+      }
+    }
+    byModel = { sessions: sessions.size, ...modelIndex(sessions) };
+  }
+  const t = tally({ devices: inv.devices, recordsDir: RECORDS_DIR, configDir: CLAUDE_DIR, since, events, fixRows, usage, commits, modelAt: byModel?.modelAt ?? null });
   // 장치 줄 바로 밑에 그 장치의 판정 줄을 막음이 많은 순으로 둔다(표와 json이 같은 차례).
   const busy = (r) => Math.max(r.blocksRec, r.blocksTx);
   t.rows.sort((a, b) => a.device.kind.localeCompare(b.device.kind) || a.device.name.localeCompare(b.device.name) || (a.key === null ? -1 : b.key === null ? 1 : busy(b) - busy(a)));
   if (flags.json !== undefined) {
-    const plain = t.rows.map((r) => ({ kind: r.device.kind, name: r.device.name, bundle: r.device.bundle, verdict: r.label, ...Object.fromEntries(Object.entries(r).filter(([k]) => !['device', 'key', 'label', 'sessions'].includes(k))) }));
-    return console.log(JSON.stringify({ since: sinceIso, scanned, rows: plain, unmatched: t.unmatched, outside: inv.outside, anomalies: inv.anomalies, recordsFrom: t.recordsFrom }, null, 2));
+    const plain = t.rows.map((r) => ({ kind: r.device.kind, name: r.device.name, bundle: r.device.bundle, verdict: r.label, ...Object.fromEntries(Object.entries(r).filter(([k]) => !['device', 'key', 'label', 'sessions', 'first', ...(byModel ? [] : ['byModel'])].includes(k))) }));
+    return console.log(JSON.stringify({ since: sinceIso, scanned, ...(byModel ? { models: byModel.models.map((m) => ({ model: m.model, sessions: m.sessions, human: m.human })), noModel: t.noModel } : {}), rows: plain, unmatched: t.unmatched, outside: inv.outside, anomalies: inv.anomalies, recordsFrom: t.recordsFrom }, null, 2));
   }
   const day = (ms) => (ms ? localDate(ms) : '-');
+  if (byModel) {
+    const ms = byModel.models;
+    const total = (m) => t.rows.filter((r) => r.key === null).reduce((s, r) => s + (r.byModel[m.model] ?? 0), 0);
+    console.log(`모델별 막음 (${localDate(since)} 이후 ${days}일, 세션 ${byModel.sessions}개의 메인 모델로 막음 기록을 가름. 모델은 사람 말이 많은 순이고 맨 앞이 견주는 기준이며, 사람 말이 30 아래인 모델은 뺐다)`);
+    printTable([['모델', '세션', '사람 말', '막음', '사람 말 100번당'], ...ms.map((m) => [m.model, m.sessions, m.human, total(m), m.human ? Math.round((total(m) / m.human) * 1000) / 10 : 0])], 2);
+    console.log(`  세션을 못 찾았거나 뺀 모델의 막음 ${t.noModel}건은 어느 쪽에도 넣지 않았다.`);
+    if (ms.length < 2) return console.log('  견줄 모델이 하나뿐이라 판정별 표는 찍지 않는다.');
+    console.log(`\n장치와 판정별 (막음 수 / 사람 말 100번당. 분모는 그 줄의 첫 막음 뒤 사람 말이고, 실마리는 ${ms[0].model}의 비율로 다른 모델에 기대한 수와 견줌. 가르는 법은 RETRO 「막는 장치 효과 보기」)`);
+    const shown = t.rows.filter((r) => ['훅', '커밋 훅', '부품'].includes(r.device.kind) && Object.keys(r.byModel).length);
+    printTable(
+      [
+        ['장치', ...ms.map((m) => m.model), '실마리'],
+        ...shown.map((r) => {
+          const c = modelCompare(r, ms);
+          return [r.key === null ? r.device.name : `  └ ${r.label}`, ...ms.map((m, i) => `${r.byModel[m.model] ?? 0} / ${c.rates[i]}`), [isGate(r.device) ? '문지기(걷기와 느슨하게는 사용자 몫)' : '', c.hint].filter(Boolean).join(', ')];
+        }),
+      ],
+      2
+    );
+    return;
+  }
   const counts = {};
   for (const d of inv.devices) counts[d.kind] = (counts[d.kind] ?? 0) + 1;
   const verdicts = t.rows.filter((r) => r.key !== null).length;
-  console.log(`장치 셈 (${localDate(since)} 이후 ${days}일, 대화 기록 ${flags['no-transcripts'] === undefined ? `${scanned}개` : '안 읽음'})`);
+  console.log(`장치 셈${projectDir ? ` (프로젝트 ${projectDir}에 깐 장치, 그 프로젝트 대화 기록 폴더 ${txRoots.length}개)` : ''} (${localDate(since)} 이후 ${days}일, 대화 기록 ${flags['no-transcripts'] === undefined ? `${scanned}개` : '안 읽음'})`);
   console.log(`  장치 ${inv.devices.length}개: ${Object.entries(counts).map(([k, n]) => `${k} ${n}`).join(', ')}, 훅 안 판정 ${verdicts}개. 바깥 도구 훅 ${inv.outside}개는 뺐다.`);
-  console.log(`  기록 시작: 막음 기록 ${t.recordsFrom.blocks ?? '-'}, 훅 글 기록 ${t.recordsFrom.output ?? '-'} (그 앞은 대화 기록 막음만 있다)`);
-  console.log('\n훅과 커밋 훅 (막음 기록 / 그 가운데 한 세션 최대 / 막음 대화 / 헛막음 후보(Stop 기록+다시 내 통과) / 다른 입력으로 냄 / 알림(막지 않고 대화에 넣은 글 줄, 커밋 훅은 알림 글이 실린 커밋) / 승인 창 / 기록 줄 / 고침 기록·커밋 / 마지막)');
+  console.log(`  기록 시작: 막음 기록 ${t.recordsFrom.blocks ?? '-'}, 훅 글 기록 ${t.recordsFrom.output ?? '-'}, 알림 기록 ${t.recordsFrom.alerts ?? '-'} (그 앞은 대화 기록 막음만 있다)`);
+  console.log('\n훅과 커밋 훅 (막음 기록 / 그 가운데 한 세션 최대 / 막음 대화 / 헛막음 후보(Stop 기록+다시 내 통과) / 다른 입력으로 냄 / 알림(막지 않고 대화에 넣은 글 줄, 커밋 훅은 알림 글이 실린 커밋) / 알림으로 내림 / 셈만으로 내림(checkModes) / 승인 창(거절 기록 뺌) / 기록 줄 / 고침 기록·커밋 / 마지막)');
   const hookRows = t.rows.filter((r) => ['훅', '커밋 훅', '부품'].includes(r.device.kind));
   printTable(
     [
-      ['갈래', '장치', '묶음', '막음 기록', '세션 최대', '막음 대화', '헛막음', '다른 입력', '알림', '승인 창', '기록 줄', '고침/커밋', '마지막', '실마리'],
+      ['갈래', '장치', '묶음', '막음 기록', '세션 최대', '막음 대화', '헛막음', '다른 입력', '알림', '알림 내림', '셈만 내림', '승인 창', '기록 줄', '고침/커밋', '마지막', '실마리'],
       ...hookRows.map((r) => [
         r.key === null ? r.device.kind : '',
         r.key === null ? r.device.name : `  └ ${r.label}`,
@@ -1376,7 +1551,9 @@ async function devices(flags) {
         r.fpStop + r.resendPass,
         r.otherInput,
         r.key === null ? (r.device.kind === '커밋 훅' ? r.notes : Math.max(0, r.runs - r.blocksRec)) : '',
-        r.key === null ? r.asks : '',
+        r.alertsRec,
+        r.logRec,
+        r.key === null ? (r.device.askUnmeasured && !r.asks ? '재는 곳 없음' : r.asks) : '',
         r.key === null ? r.records ?? '-' : '',
         `${r.fixes}/${r.key === null ? r.commits : '-'}`,
         day(r.last),
@@ -1397,12 +1574,16 @@ async function devices(flags) {
   const rec = t.unmatched.filter((u) => !u.name.startsWith('(대화)'));
   console.log(`  기록에만 있는 이름(옛 이름, 걷은 판정) ${rec.length}개: ${rec.map((u) => `${u.name} ${u.n}번(마지막 ${day(u.last)})`).join(', ') || '없음'}`);
   console.log(`  주인 못 가른 대화 막음 ${tx.reduce((a, u) => a + u.n, 0)}건${tx.length ? ` (많은 순: ${tx.slice(0, 5).map((u) => `「${u.name.slice(5, 35)}」 ${u.n}`).join(', ')})` : ''}. 옛 장치나 설정 폴더 밖 훅의 글이다.`);
+  if (projectDir) {
+    const top = [...globalBlocks].sort((a, b) => b[1] - a[1]);
+    console.log(`  설정 폴더 장치가 이 프로젝트 대화에서 막은 수 ${top.reduce((a, [, n]) => a + n, 0)}건${top.length ? ` (많은 순: ${top.slice(0, 5).map(([n, c]) => `${n} ${c}`).join(', ')})` : ''}. 장치마다 자세히는 --project 없이 본다.`);
+  }
   console.log(`  장치가 아닌 훅 글(「[조건]: 」 꼴, 프로젝트와 목표 조건 훅) ${outer.reduce((a, u) => a + u.n, 0)}건`);
   console.log('\n읽는 법: 헛막음은 막힌 뒤 같은 입력을 다시 내 통과했거나(도구) 훅이 통과로 적은 것(Stop)이고, 막음에서 헛막음을 뺀 수가 잡은 수의 상한이다. 「다른 입력」은 막힌 뒤 같은 도구를 다른 입력으로 낸 수(고친 수의 실마리)다. 한 사유에 판정이 여럿이면 판정마다 센다. 판정은 RETRO 「막는 장치 효과 보기」와 「규칙 점검」으로 한다.');
 }
 
 // 문서 상태 점검. 후보와 증거만 찍고 문서는 건드리지 않는다. 기록은 지표 값(health-history.tsv)뿐이다.
-async function health(flags) {
+async function healthData(flags) {
   const days = number(flags, 'days', 3);
   const repos = [...new Set((flags.repo ?? [process.cwd(), CLAUDE_DIR]).map(repoTop).filter(Boolean))];
   if (!repos.length) fail('git 저장소를 찾지 못했습니다. --repo <저장소>를 주세요.');
@@ -1422,9 +1603,16 @@ async function health(flags) {
   const fixLogFile = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fix-log.js');
   const fixLog = fs.existsSync(fixLogFile) ? await import(pathToFileURL(fixLogFile).href) : null;
   const moves = fixLog ? fixLog.movedLookup() : null;
-  const staleFixes = staleFixTargets(fixRows, { claudeDir: CLAUDE_DIR, projectOf: projectRoot, kitDir: moves?.kitDir ?? '', moved: moves?.lookup });
-  const deviceCommits = fixLog ? fixLog.unrecordedNow(fixRows, { days }) : { fix: [], featHook: [], rootless: [] };
-  const result = { repos: results, memories, rose, seeded: fresh, staleFixes, deviceCommits, deviceDays: days };
+  const tempDirs = readJsonFile(path.join(CLAUDE_DIR, 'subagent-system', 'config.json'))?.safetyTempDirs;
+  const staleFixes = staleFixTargets(fixRows, { tempDirs: Array.isArray(tempDirs) ? tempDirs : [], claudeDir: CLAUDE_DIR, projectOf: (p) => projectRoot(canonicalProject(p)), kitDir: moves?.kitDir ?? '', moved: moves?.lookup });
+  // 고침 기록을 쓰는 묶음이 없으면 null이고, 보는 쪽은 그 줄을 찍지 않는다.
+  const deviceCommits = fixLog ? fixLog.unrecordedNow(fixRows, { days }) : null;
+  return { result: { repos: results, memories, rose, seeded: fresh, staleFixes, deviceCommits, deviceDays: days }, metrics, fresh, now, days, historyFile };
+}
+
+async function health(flags) {
+  const { result, metrics, fresh, now, days, historyFile } = await healthData(flags);
+  const results = result.repos;
   const stamp = new Date(now).toISOString();
   const toWrite = flags.record !== undefined ? Object.entries(metrics) : fresh.map((f) => [f.key, f.value]);
   appendHistory(historyFile, toWrite.map(([k, v]) => [stamp, '지표', k, v, '']));
@@ -1447,13 +1635,36 @@ function scoreCmd(flags) {
   console.log(formatScore(r));
 }
 
+function repliesCmd(sub, flags) {
+  try {
+    return repliesRun(sub, flags);
+  } catch (e) {
+    fail(e.message);
+  }
+}
+function repliesRun(sub, flags) {
+  if (sub === 'sample') {
+    const until = timeFlag(flags, 'until', Date.now());
+    const since = timeFlag(flags, 'since', until - 7 * 86400000);
+    const out = path.resolve(need(flags, 'out'));
+    const r = sampleReplies({ since, until, n: number(flags, 'n', 200), out, project: one(flags, 'project') || null });
+    if (!r.picked) fail('그 구간에 사용자 말이 없습니다.');
+    return console.log(`사용자 말 ${r.total}건 가운데 ${r.picked}건을 ${r.files.length}개 파일에 썼습니다.\n${labelGuide(out)}\n세기: replies tally --dir ${out}`);
+  }
+  if (sub === 'tally') {
+    const r = readTally(path.resolve(need(flags, 'dir')));
+    return console.log(flags.json !== undefined ? JSON.stringify(r) : formatTally(r));
+  }
+  fail(USAGE);
+}
+
 const EXP_FILE = path.join(RECORDS_DIR, 'experiments.tsv');
-const EXP_COLS = ['번호', '시각', '줄', '바뀐 것', '왜', '기대', '볼 날수', '키트 커밋', '결과', '메모'];
-const EXP_RESULTS = ['남김', '되돌림', '더봄'];
+const EXP_COLS = ['번호', '시각', '줄', '바뀐 것', '왜', '기대', '볼 날수', '키트 커밋', '결과', '메모', '프로젝트'];
+const EXP_RESULTS = ['남김', '되돌림', '더봄', '못 가름'];
 const DAY = 86400000;
 const expRows = () => readTsv(EXP_FILE, '번호').map((c) => Object.fromEntries(EXP_COLS.map((k, i) => [k, c[i] ?? ''])));
 
-// 덧붙이기만 한 줄들을 실험마다 모은다: 시작 줄 하나와 닫음 줄들. 마지막 닫음이 남김이나 되돌림이면 끝난 것이고, 더봄이면 그 시각부터 다시 날수를 센다.
+// 덧붙이기만 한 줄들을 실험마다 모은다: 시작 줄 하나와 닫음 줄들. 마지막 닫음이 남김, 되돌림, 못 가름(효과를 모른 채 둠)이면 끝난 것이고, 더봄이면 그 시각부터 다시 날수를 센다.
 export function foldExperiments(rows) {
   const byId = new Map();
   for (const r of rows) {
@@ -1481,7 +1692,9 @@ function expAdd(flags) {
   const days = number(flags, 'days', 3);
   if (days < 1) fail('--days는 1 이상이어야 합니다.');
   const at = timeFlag(flags, 'at', Date.now());
-  const row = { 번호: id, 시각: new Date(at).toISOString(), 줄: '시작', '바뀐 것': need(flags, 'what'), 왜: need(flags, 'why'), 기대: need(flags, 'expect'), '볼 날수': days, '키트 커밋': one(flags, 'kit') ?? '', 결과: '', 메모: '' };
+  // 기대 칸이 운영 지도 둘째 층 결과(사용자 시간, 품질, 효율, 서비스 먼저)와 안 이어지면 알리기만 한다.
+  if (!require('./operatingResult.cjs').mentionsOperatingResult(one(flags, 'expect'))) console.error('경고: --expect에 운영 지도 둘째 층 결과(사용자 시간, 품질, 효율, 서비스 먼저)가 없습니다. 어느 결과의 어느 숫자가 어떻게 되는지 적어야 회고가 남길지 걷을지 가립니다.');
+  const row = { 번호: id, 시각: new Date(at).toISOString(), 줄: '시작', '바뀐 것': need(flags, 'what'), 왜: need(flags, 'why'), 기대: need(flags, 'expect'), '볼 날수': days, '키트 커밋': one(flags, 'kit') ?? '', 결과: '', 메모: '', 프로젝트: one(flags, 'project') ?? '' };
   appendWithHeader(EXP_FILE, EXP_COLS.join('\t'), [EXP_COLS.map((k) => cell(row[k])).join('\t')]);
   console.log(`실험 ${id}을 적었습니다. ${days}일 뒤(${localDate(at + days * DAY)})부터 exp due에 뜹니다: ${row['바뀐 것']}`);
 }
@@ -1492,6 +1705,23 @@ function expList() {
   printTable([['번호', '시작', '날수', '상태', '바뀐 것', '기대'], ...exps.map((e) => [e.id, localDate(e.startMs), e.days, e.state, e.start['바뀐 것'], e.start['기대']])], 6);
 }
 
+const CHECK_STATES = ['채움', '못 채움', '못 잼'];
+// 기대마다 「이름 | 전 | 뒤 | 채움, 못 채움, 못 잼」 한 줄. 첫 줄이 주된 기대이고 나머지는 곁 기대다.
+export function parseChecks(lines) {
+  return lines.map((line) => {
+    const [name, before, after, state] = String(line).split('|').map((x) => x.trim());
+    if (!name || !before || !after || !CHECK_STATES.includes(state)) fail(`--check 꼴은 "<기대> | <전> | <뒤> | 채움, 못 채움, 못 잼 가운데 하나"입니다: ${line}`);
+    return { name, before, after, state };
+  });
+}
+// 남김을 받을 수 없는 까닭(받을 수 있으면 ''). 메모에 못 채움을 적고도 남김으로 닫히면 효과 없는 장치가 쌓인다.
+export function keepRefusal(checks) {
+  if (!checks.length) return '남김에는 기대마다 --check 줄이 있어야 합니다';
+  if (checks[0].state !== '채움') return `주된 기대가 「${checks[0].state}」입니다`;
+  const missed = checks.filter((c) => c.state === '못 채움');
+  return missed.length ? `곁 기대 ${missed.length}개가 「못 채움」입니다(${missed.map((c) => c.name).join(', ')})` : '';
+}
+
 function expClose(flags) {
   const id = need(flags, 'id');
   const result = need(flags, 'result');
@@ -1499,21 +1729,27 @@ function expClose(flags) {
   const e = foldExperiments(expRows()).find((x) => x.id === id);
   if (!e) fail(`실험 ${id}이 장부에 없습니다. exp list로 번호를 봅니다.`);
   if (!e.open) fail(`실험 ${id}은 이미 ${e.state}으로 닫혔습니다.`);
-  const row = { 번호: id, 시각: new Date().toISOString(), 줄: '닫음', 결과: result, 메모: need(flags, 'memo') };
+  const checks = parseChecks(flags.check ?? []);
+  const refusal = result === '남김' ? keepRefusal(checks) : '';
+  if (refusal) fail(`${refusal}. 못 채운 것은 되돌림, 못 잰 것이나 다른 실험과 겹쳐 못 가른 것은 ${e.closes.length ? '못 가름' : '더봄(한 번)이나 못 가름'}으로 닫습니다.`);
+  if (result === '더봄' && e.closes.length >= 1) fail(`실험 ${id}은 이미 한 번 더 봤습니다. 효과를 알 수 없으면 못 가름, 걷을 것이면 되돌림으로 닫습니다.`);
+  const memo = [need(flags, 'memo'), ...checks.map((c) => `[${c.state}] ${c.name}: ${c.before} → ${c.after}`)].join(' / ');
+  const row = { 번호: id, 시각: new Date().toISOString(), 줄: '닫음', 결과: result, 메모: memo };
   appendWithHeader(EXP_FILE, EXP_COLS.join('\t'), [EXP_COLS.map((k) => cell(row[k])).join('\t')]);
   console.log(`실험 ${id}을 ${result}으로 적었습니다.${result === '더봄' ? ` ${e.days}일 뒤 exp due에 다시 뜹니다.` : result === '되돌림' ? ' 바꾼 것을 걷는 일은 따로 합니다.' : ''}`);
 }
 
 // 같은 길이의 앞뒤 구간 점수를 나란히 찍는다. 나빠짐 표시는 사람 말당 값이 10% 넘게 오른 것에만 붙인다(참고용, 판정은 기대한 숫자와 함께 사람이 한다).
 export function compareRows(before, after) {
+  const loose = '(낱말로 셈, 참고만)';
   const f = (v, d = 2) => (v === null ? '-' : d ? v.toFixed(d) : String(Math.round(v)));
   const mark = (b, a) => (b !== null && a !== null && b > 0 && a > b * 1.1 ? ' (나빠짐)' : '');
   const lines = [
     ['사람 말', String(before.human), String(after.human), ''],
     ['메인 되돌림 말당', f(before.mainPerHuman), f(after.mainPerHuman), mark(before.mainPerHuman, after.mainPerHuman)],
     ['실무자 되돌림', String(before.subEvents), String(after.subEvents), ''],
-    ['재지시 말당', f(before.resendPerHuman), f(after.resendPerHuman), mark(before.resendPerHuman, after.resendPerHuman)],
-    ['대표 지적 말당', f(before.critiquePerHuman), f(after.critiquePerHuman), mark(before.critiquePerHuman, after.critiquePerHuman)],
+    ['재지시 말당', f(before.resendPerHuman), f(after.resendPerHuman), loose],
+    ['사용자 지적 말당', f(before.critiquePerHuman), f(after.critiquePerHuman), loose],
     ['메인 토큰 말당', f(before.tokensPerHuman, 0), f(after.tokensPerHuman, 0), mark(before.tokensPerHuman, after.tokensPerHuman)],
   ];
   return [['숫자', '시작 전', '시작 뒤', ''], ...lines.map((l) => l.map((x, i) => (i === 3 ? x.trim() : x)))];
@@ -1526,17 +1762,18 @@ function expDue(flags) {
   if (!due.length) return console.log('볼 실험이 없습니다.');
   for (const e of due) {
     const elapsed = now - e.startMs;
-    const before = scoreRange({ since: e.startMs - elapsed, until: e.startMs });
-    const after = scoreRange({ since: e.startMs, until: now });
-    console.log(`## 실험 ${e.id} (${localDate(e.startMs)}부터 ${Math.round(elapsed / DAY)}일, 상태 ${e.state})`);
+    const project = e.start['프로젝트'] || null;
+    const before = scoreRange({ since: e.startMs - elapsed, until: e.startMs, project });
+    const after = scoreRange({ since: e.startMs, until: now, project });
+    console.log(`## 실험 ${e.id} (${localDate(e.startMs)}부터 ${Math.round(elapsed / DAY)}일, 상태 ${e.state}${project ? `, ${project} 몫` : ''})`);
     console.log(`바뀐 것: ${e.start['바뀐 것']}${e.start['키트 커밋'] ? ` (키트 ${e.start['키트 커밋']})` : ''}`);
     console.log(`왜: ${e.start['왜']}`);
     console.log(`기대: ${e.start['기대']}`);
     for (const c of e.closes) console.log(`지난 판단: ${c['결과']} (${localDate(Date.parse(c['시각']))}) ${c['메모']}`);
     printTable(compareRows(before, after), 1);
     const small = Math.min(before.human, after.human) < 20;
-    console.log(small ? '표본이 작음(사람 말 20 아래): 더봄이 기본입니다.' : '표본이 충분함: 기대한 숫자가 나아지고 대표 지적과 토큰이 나빠지지 않았으면 남김, 나빠졌으면 되돌림.');
-    console.log(`닫기: exp close --id ${e.id} --result 남김|되돌림|더봄 --memo "<숫자 요지>"\n`);
+    console.log(small ? `표본이 작음(사람 말 20 아래): ${e.closes.length ? '이미 한 번 더 봐서 못 가름' : '더봄'}이 기본입니다.` : '표본이 충분함: 기대한 숫자가 나아지고 되돌림과 토큰이 나빠지지 않았으면 남김, 나빠졌으면 되돌림. 지적은 replies로 뽑아 뜻으로 셉니다.');
+    console.log(`닫기: exp close --id ${e.id} --result 남김|되돌림|더봄|"못 가름" --memo "<숫자 요지>" --check "<기대> | <전> | <뒤> | <채움, 못 채움, 못 잼>" (기대마다 한 줄, 주된 기대부터. 남김에는 꼭 있어야 하고 주된 기대가 채움, 못 채운 곁 기대가 0이어야 함)\n`);
   }
 }
 
@@ -1548,6 +1785,301 @@ function expCmd(sub, flags) {
   fail(USAGE);
 }
 
+
+// 시스템 점검의 고정 숫자 목록. 층은 OPERATING_MODEL.md의 둘째 층 결과와 셋째 층 체계 이름이다.
+// scope: target은 --repo 대상과 그 메모리만의 숫자, global은 대상과 상관없이 기록 전체에서 나오는 숫자.
+// better: 숫자가 이쪽으로 가면 나아진 것(down은 작을수록 좋음).
+// loose: 낱말로 세어 사람이 읽은 판정과 맞는 비율이 80%에 못 미치는 숫자. 값은 찍되 나빠졌는지는 가르지 않는다.
+export const SYSCHECK_KEYS = [
+  { key: '사용자에게 온 질문 수', scope: 'target', result: '사용자 시간', better: 'down', transcripts: true },
+  { key: '다시 올린 같은 질문 수', scope: 'target', result: '사용자 시간', better: 'down', transcripts: true },
+  { key: '사람 말당 사용자 지적', scope: 'target', result: '사용자 시간', better: 'down', transcripts: true, loose: true },
+  { key: '사람 말당 메인 토큰', scope: 'target', result: '효율', better: 'down', transcripts: true },
+  { key: '사람 말당 재지시', scope: 'target', result: '효율', better: 'down', transcripts: true, loose: true },
+  { key: '사람 말당 되돌림(메인과 실무자)', scope: 'target', result: '효율', better: 'down', transcripts: true },
+  { key: '되풀이 중인 지적 갈래 수', scope: 'global', result: '품질', better: 'down' },
+  { key: '재발과 정정 건수(마지막 주)', scope: 'global', result: '품질', better: 'down' },
+  { key: '끝낸 일 하나당 비용 중앙값(마지막 주)', scope: 'global', result: '효율', better: 'down' },
+  { key: '끝낸 일 하나당 걸린 초 중앙값(마지막 주)', scope: 'global', result: '효율', better: 'down' },
+  { key: '체계 일의 비용 몫(마지막 주)', scope: 'global', result: '서비스 먼저', better: 'down' },
+  { key: '검토 일의 비용 몫(마지막 주)', scope: 'global', system: '검증과 검토단', better: 'down' },
+  { key: '검토 회차 중앙값(마지막 주)', scope: 'global', system: '검증과 검토단', better: 'down' },
+  { key: '재지시와 올림 건수(마지막 주)', scope: 'global', system: '맡기기와 인재', better: 'down' },
+  { key: '싼 쪽 고침 비율(마지막 주)', scope: 'global', system: '피드백과 회고', better: 'up' },
+  { key: '훅 수', scope: 'global', system: '장치 총량', better: 'down' },
+  { key: '늘 읽는 글자', scope: 'global', system: '장치 총량', better: 'down' },
+  { key: '사람 말당 넣은 글자', scope: 'global', system: '장치 총량', better: 'down' },
+  { key: '고침 기록의 없는 파일', scope: 'global', system: '피드백과 회고', better: 'down' },
+  { key: '고침 기록 없는 장치 고침', scope: 'global', system: '피드백과 회고', better: 'down' },
+  { key: '밀린 제안', scope: 'target', system: '피드백과 회고', better: 'down' },
+  { key: '문서 상태 합계(대상)', scope: 'target', system: '문서와 메모리', better: 'down' },
+  ...['다 쓴 기록 후보', '멈춘 진행 기록', '부푼 문서', '끊긴 경로', '정본이 git 밖을 가리킴', '쌓인 백업', '재기만 하는 지표', '메모리 끊긴 경로', '메모리 규칙 자리 표시 없음', '메모리 목록 어긋남', '메모리 유효 기한 지남', '메모리 규칙 어긋남 의심'].map((key) => ({ key, scope: 'target', system: '문서와 메모리', better: 'down' })),
+];
+// 기록 전체에서 나오는 품질과 효율 숫자 가운데 프로젝트로 가를 수 있는 것은 대상 프로젝트 몫도 따로 둔다(system-check 스킬). 한 프로젝트에만 되풀이되는 실수가 전체 숫자에 묻히지 않게 한다.
+export const SYSCHECK_SPLIT = ['되풀이 중인 지적 갈래 수', '재발과 정정 건수(마지막 주)', '끝낸 일 하나당 비용 중앙값(마지막 주)', '끝낸 일 하나당 걸린 초 중앙값(마지막 주)', '검토 일의 비용 몫(마지막 주)', '검토 회차 중앙값(마지막 주)', '재지시와 올림 건수(마지막 주)', '싼 쪽 고침 비율(마지막 주)'];
+SYSCHECK_KEYS.push(...SYSCHECK_KEYS.filter((k) => SYSCHECK_SPLIT.includes(k.key)).map((k) => ({ ...k, scope: 'target', fromProject: true })));
+
+const lastOf = (list) => (Array.isArray(list) && list.length ? list.at(-1) : null);
+const numOrNull = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+// 조건 점수판, 문서 상태 점검 결과, 대화 기록 숫자에서 고정 열쇠의 값을 모은다. 없는 값은 null이다.
+function condValues(cond) {
+  const v = {};
+  if (!cond) return v;
+  v['되풀이 중인 지적 갈래 수'] = numOrNull(cond.stuck);
+  const rep = lastOf(cond.repeat);
+  const cor = lastOf(cond.found?.corrected);
+  v['재발과 정정 건수(마지막 주)'] = rep === null && cor === null ? null : (rep ?? 0) + (cor ?? 0);
+  v['끝낸 일 하나당 비용 중앙값(마지막 주)'] = numOrNull(lastOf(cond.done?.cost));
+  v['끝낸 일 하나당 걸린 초 중앙값(마지막 주)'] = numOrNull(lastOf(cond.done?.secs));
+  const tot = lastOf(cond.share?.total);
+  v['체계 일의 비용 몫(마지막 주)'] = tot ? lastOf(cond.share.system) / tot : null;
+  const rc = lastOf(cond.roles?.cost);
+  v['검토 일의 비용 몫(마지막 주)'] = rc ? lastOf(cond.roles.reviewCost) / rc : null;
+  v['검토 회차 중앙값(마지막 주)'] = numOrNull(lastOf(cond.rounds?.median));
+  v['재지시와 올림 건수(마지막 주)'] = cond.roles ? (lastOf(cond.roles.reinstruct) ?? 0) + (lastOf(cond.roles.escalate) ?? 0) : null;
+  const cheap = lastOf(cond.ways?.cheap);
+  const costly = lastOf(cond.ways?.costly);
+  v['싼 쪽 고침 비율(마지막 주)'] = cheap + costly > 0 ? cheap / (cheap + costly) : null;
+  v['훅 수'] = numOrNull(cond.device?.hooks);
+  v['늘 읽는 글자'] = numOrNull(cond.device?.always);
+  v['사람 말당 넣은 글자'] = numOrNull(cond.device?.injectedPerHuman);
+  return v;
+}
+
+// condTarget은 대상 프로젝트로 거른 조건 점수판이다(SYSCHECK_SPLIT 숫자의 대상 몫).
+export function syscheckNumbers({ cond = null, condTarget = null, health = null, asks = null, score = null } = {}) {
+  const v = condValues(cond);
+  const vt = condValues(condTarget);
+  if (asks) {
+    v['사용자에게 온 질문 수'] = numOrNull(asks.questions);
+    v['다시 올린 같은 질문 수'] = numOrNull(asks.repeatedQuestions);
+  }
+  if (score) {
+    v['사람 말당 사용자 지적'] = numOrNull(score.critiquePerHuman);
+    v['사람 말당 메인 토큰'] = numOrNull(score.tokensPerHuman);
+    v['사람 말당 재지시'] = numOrNull(score.resendPerHuman);
+    v['사람 말당 되돌림(메인과 실무자)'] = score.human > 0 && typeof score.mainEvents === 'number' && typeof score.subEvents === 'number' ? (score.mainEvents + score.subEvents) / score.human : null;
+  }
+  if (health) {
+    v['고침 기록의 없는 파일'] = (health.staleFixes?.files ?? []).length;
+    v['고침 기록 없는 장치 고침'] = (health.deviceCommits?.fix ?? []).length;
+    // 합계에서 다른 저장소와 전역 항목(고침 기록)은 빼고 대상 저장소와 그 메모리만 센다.
+    const { counts } = countsOf({ ...health, staleFixes: null, deviceCommits: null });
+    for (const [k, n] of Object.entries(counts)) if (!(k in v)) v[k] = n;
+    v['문서 상태 합계(대상)'] = Object.values(counts).reduce((a, b) => a + b, 0);
+  }
+  const out = { target: {}, global: {} };
+  for (const k of SYSCHECK_KEYS) {
+    const val = k.fromProject ? vt[k.key] : v[k.key];
+    if (val !== undefined) out[k.scope][k.key] = val;
+  }
+  return out;
+}
+
+// 비용 기록은 이어 맡긴 실무자가 같은 agentId로 여러 줄 남고 뒤 줄이 앞 줄까지 더한 값이라, agentId마다 마지막 줄 하나만 남긴다(id 없는 줄은 그대로).
+export function lastCostRows(rows) {
+  const last = new Map();
+  rows.forEach((c, i) => { if (c[3]) last.set(c[3], i); });
+  return rows.filter((c, i) => !c[3] || last.get(c[3]) === i);
+}
+
+// 같은 일 종류끼리만 효율을 견주려고(운영 지도 「둘째 층 결과 숫자」), 비용 기록을 대상 저장소와 일 이름(설명의 「:」 앞)으로 묶는다. 건수가 모자란 종류는 흩어짐이 커서 뺀다.
+// 일당 값은 비용 기록의 어림 비용($)이다. 사용 기록의 토큰 칸은 마지막 문맥 크기라 긴 일일수록 부풀어 거짓 악화를 냈다.
+// 재지시 비율만 사용 기록의 결과 칸을 agentId로 이어 읽는다.
+export const SYSCHECK_KIND_MIN = 5;
+export function syscheckKinds(costRows, { repo, from, usageRows = [], renames = projectRenames() }) {
+  const resent = new Set();
+  for (const c of usageRows) { const id = /^(a[0-9a-f]{16})\b/.exec(c[8] ?? '')?.[1]; if (id && c[7] === '재지시') resent.add(id); }
+  const groups = new Map();
+  for (const c of lastCostRows(costRows)) {
+    const kind = String(c[7] ?? '').split(/[:：]/)[0].trim();
+    if (!sameProject(c[1], repo, renames) || !(c[0] >= from) || !kind) continue;
+    const cost = Number(c[c.length - 1]);
+    const secs = Number(c[13]);
+    const g = groups.get(kind) ?? { n: 0, cost: [], secs: [], resend: 0 };
+    g.n += 1;
+    if (c[c.length - 1] !== '' && Number.isFinite(cost)) g.cost.push(cost);
+    if (c[13] !== '' && Number.isFinite(secs)) g.secs.push(secs);
+    if (resent.has(c[3])) g.resend += 1;
+    groups.set(kind, g);
+  }
+  const mid = (a) => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); const h = s.length >> 1; return s.length % 2 ? s[h] : (s[h - 1] + s[h]) / 2; };
+  const out = {};
+  for (const [kind, g] of [...groups].sort((a, b) => b[1].n - a[1].n)) {
+    if (g.n < SYSCHECK_KIND_MIN) continue;
+    out[kind] = { n: g.n, cost: mid(g.cost), secs: mid(g.secs), resendRate: g.resend / g.n };
+  }
+  return out;
+}
+
+// 두 점검에 모두 있는 일 종류만 견준다. worse는 일당 비용, 걸린 초, 재지시 비율 가운데 나빠진 것의 이름이다. 토큰으로 센 옛 점검과는 비용을 견주지 않는다.
+export function syscheckKindCompare(now, prev) {
+  const rows = [];
+  for (const [kind, a] of Object.entries(now ?? {})) {
+    const b = prev?.[kind];
+    if (!b) continue;
+    const worse = ['cost', 'secs', 'resendRate'].filter((k) => typeof a[k] === 'number' && typeof b[k] === 'number' && a[k] > b[k]);
+    rows.push({ kind, before: b, after: a, worse });
+  }
+  return rows;
+}
+
+// 지난 점검과 열쇠마다 견준다. worse는 나빠졌으면 true, 같거나 나아졌으면 false, 한쪽이 없으면 null.
+const PER_DAY_KEYS = new Set(['사용자에게 온 질문 수', '다시 올린 같은 질문 수']);
+// 사람 말을 가르는 법의 판. 가르는 법을 바꾸면 올린다. 판이 다른 지난 점검과는 사람 말당 숫자를 견주지 않는다(같은 일이어도 분모가 달라 거짓 나빠짐이 찍힌다).
+export const HUMAN_DEF = 2;
+const PER_HUMAN = /^사람 말당 (?!넣은 글자)/;
+export function syscheckCompare(now, prev, { days = null, prevDays = null, sameHuman = true } = {}) {
+  const rows = [];
+  for (const k of SYSCHECK_KEYS) {
+    const after = now?.[k.scope]?.[k.key];
+    const before = prev?.[k.scope]?.[k.key];
+    if (after === undefined && before === undefined) continue;
+    const ok = typeof after === 'number' && typeof before === 'number';
+    // 구간 길이가 다르면 늘어난 수가 길이 때문일 수 있어 길이를 아는 숫자는 하루당으로 견준다.
+    const perDay = ok && PER_DAY_KEYS.has(k.key) && days > 0 && prevDays > 0 && days !== prevDays;
+    const [a, b] = perDay ? [after / days, before / prevDays] : [after, before];
+    const worse = ok && !k.loose && (sameHuman || !PER_HUMAN.test(k.key)) ? (k.better === 'down' ? a > b : a < b) : null;
+    rows.push({ key: k.key, scope: k.scope, before: before ?? null, after: after ?? null, worse, ...(perDay ? { perDay: { before: b, after: a } } : {}) });
+  }
+  return rows;
+}
+
+// 지난 점검 json: 점검 기록 폴더의 <날짜>-<대상 이름>.json 가운데 대상의 지금 이름이나 옛 이름(projectRenames)인 것의 가장 늦은 파일. 이번에 쓸 파일은 뺀다.
+export function syscheckPrevFile(dir, repo, outFile = null, renames = projectRenames()) {
+  const names = new Set(projectAliases(repo, renames).map((p) => path.basename(p)));
+  if (!names.size) names.add(path.basename(repo));
+  const skip = outFile ? path.resolve(outFile) : '';
+  let files = [];
+  try { files = fs.readdirSync(dir); } catch { return null; }
+  const hits = files
+    .map((f) => ({ f, m: /^(\d{4}-\d{2}-\d{2}[a-z]?)-(.+)\.json$/.exec(f) }))
+    .filter(({ f, m }) => m && names.has(m[2]) && path.join(dir, f) !== skip && prevRepoMatches(path.join(dir, f), repo, renames))
+    .sort((a, b) => a.m[1].localeCompare(b.m[1]));
+  return hits.length ? path.join(dir, hits.at(-1).f) : null;
+}
+
+// 다른 경로의 같은 폴더 이름 프로젝트를 지난 점검으로 잡지 않게, 파일에 적힌 대상(repo)이 있으면 같은 프로젝트인지 본다.
+function prevRepoMatches(file, repo, renames) {
+  try {
+    const r = JSON.parse(fs.readFileSync(file, 'utf8')).repo;
+    return typeof r !== 'string' || !r || sameProject(r, repo, renames);
+  } catch { return true; }
+}
+
+// 문서 상태 숫자의 건별 목록. 점검 실무자가 숫자 뒤의 실물을 다시 찾지 않게 docHealth 결과를 그대로 옮긴다.
+export function syscheckDetails(health) {
+  if (!health) return null;
+  const repos = health.repos ?? [];
+  const all = (k) => repos.flatMap((r) => r[k] ?? []);
+  return {
+    '다 쓴 기록 후보': all('finished').map((w) => ({ path: w.path, refs: w.refs, session: w.session?.state ?? null, openBoxes: w.openBoxes, undecided: w.undecided, branch: w.branch ? `${w.branch.branch} ${w.branch.state}` : null, ageDays: w.ageDays, codeRefs: w.codeRefs ?? 0 })),
+    '멈춘 진행 기록': all('stalled').map((w) => ({ path: w.path, why: w.why, ageDays: w.ageDays, session: w.session?.state ?? null })),
+    '부푼 문서': all('bloated').map((b) => ({ path: b.path, why: b.why })),
+    '끊긴 경로': all('broken').map((b) => ({ where: `${b.doc}:${b.line}`, ref: b.ref })),
+    '정본이 git 밖을 가리킴': all('outside').map((b) => ({ where: `${b.doc}:${b.line}`, ref: b.ref })),
+    '밀린 제안': all('staleProps').map((x) => ({ path: x.doc, title: x.title, days: x.days })),
+    '재기만 하는 지표': (health.rose ?? []).map((x) => ({ key: x.key, before: x.before, after: x.value, since: x.since })),
+  };
+}
+
+export function formatSyscheckDetails(details) {
+  const out = [];
+  for (const [k, list] of Object.entries(details ?? {})) {
+    out.push(`${k} ${list.length}개`);
+    for (const x of list) {
+      const head = x.where ?? x.path ?? x.key;
+      const rest = Object.entries(x).filter(([n]) => !['where', 'path', 'key'].includes(n)).map(([n, v]) => `${n} ${Array.isArray(v) ? v.join(', ') : v}`).join(', ');
+      out.push(`  - ${head}${rest ? `: ${rest}` : ''}`);
+    }
+  }
+  return out;
+}
+
+// 점검 대상 고르기(시스템 점검 스킬 1절 「전체」). 설치 값의 systemCheckTargets가 있으면 그 가운데 지난 점검 뒤 커밋이 있는 것, 없으면 최근 7일 사용 기록의 프로젝트.
+export function syscheckTargets({ config = {}, usageRows = [], checkDir, now = Date.now(), commitsSince, renames = projectRenames() }) {
+  const list = Array.isArray(config.systemCheckTargets) ? config.systemCheckTargets.filter((p) => typeof p === 'string' && p.trim()).map((p) => canonicalProject(p, renames)) : [];
+  if (!list.length) {
+    const from = localDate(now - 7 * 86400000);
+    const seen = [...new Set(usageRows.filter((c) => c[0] >= from && c[1] && c[1] !== '-').map((c) => canonicalProject(c[1], renames)))];
+    return { source: '최근 7일 사용 기록', targets: seen.map((repo) => ({ repo, prev: syscheckPrevFile(checkDir, repo, null, renames), commits: null })) };
+  }
+  const targets = [];
+  for (const repo of [...new Set(list)]) {
+    const prev = syscheckPrevFile(checkDir, repo, null, renames);
+    const prevAt = prev ? readJsonFile(prev)?.at ?? null : null;
+    const commits = prevAt ? commitsSince(repo, prevAt) : null;
+    targets.push({ repo, prev, prevAt, commits, pick: !prevAt || commits === null || commits > 0 });
+  }
+  return { source: '설치 값 systemCheckTargets', targets };
+}
+
+function syscheckTargetsCmd(flags) {
+  const config = readJsonFile(path.join(CLAUDE_DIR, 'subagent-system', 'config.json')) ?? {};
+  const commitsSince = (repo, at) => {
+    const r = spawnSync('git', ['-C', repo, 'rev-list', '--count', `--since=${at}`, 'HEAD'], { encoding: 'utf8' });
+    return r.status === 0 ? Number(r.stdout.trim()) : null;
+  };
+  const r = syscheckTargets({ config, usageRows: readTsv(path.join(RECORDS_DIR, 'subagent-usage.tsv'), '날짜'), checkDir: path.join(RECORDS_DIR, 'system-check'), commitsSince });
+  if (flags.json !== undefined) return console.log(JSON.stringify(r));
+  console.log(`점검 대상(${r.source}):`);
+  for (const t of r.targets) {
+    if (t.pick === false) { console.log(`  뺌 ${t.repo}: 지난 점검(${t.prevAt}) 뒤 커밋 0`); continue; }
+    console.log(`  대상 ${t.repo}: ${t.commits === null ? '커밋 셈 없음' : `지난 점검 뒤 커밋 ${t.commits}`}, 지난 점검 ${t.prev ?? '없음'}`);
+  }
+}
+
+async function syscheck(flags) {
+  const repo = repoTop(path.resolve(need(flags, 'repo')));
+  if (!repo) fail('--repo가 git 저장소가 아닙니다.');
+  const memory = need(flags, 'memory');
+  const withTx = flags['with-transcripts'] !== undefined;
+  // asks의 구간 길이(일). --since가 없으면 asks 기본 30일이다.
+  const askDays = withTx ? (one(flags, 'since') ? (Date.now() - timeFlag(flags, 'since', 0)) / 86400000 : 30) : null;
+  const [cond, condTarget, healthRun] = await Promise.all([conditionsData({}), conditionsData({ project: repo }), healthData({ repo: [repo], memory: [memory] })]);
+  let asksJson = null;
+  let scoreJson = null;
+  if (withTx) {
+    const sinceFlag = one(flags, 'since');
+    const args = ['asks', '--json', '--project', repo, ...(sinceFlag ? ['--since', sinceFlag] : [])];
+    const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    try { asksJson = JSON.parse(r.stdout); } catch { asksJson = null; }
+    scoreJson = scoreRange({ since: sinceFlag ? timeFlag(flags, 'since', 0) : Date.now() - 7 * 86400000, project: repo });
+  }
+  const numbers = syscheckNumbers({ cond, condTarget: repo === repoTop(CLAUDE_DIR) ? null : condTarget, health: healthRun.result, asks: asksJson, score: scoreJson });
+  const kindsFrom = new Date(one(flags, 'since') ? timeFlag(flags, 'since', 0) : Date.now() - 7 * 86400000).toISOString().slice(0, 10);
+  const kinds = syscheckKinds(readTsv(path.join(RECORDS_DIR, 'subagent-cost.tsv'), '날짜'), { repo, from: kindsFrom, usageRows: readTsv(path.join(RECORDS_DIR, 'subagent-usage.tsv'), '날짜') });
+  const outFile = one(flags, 'out');
+  const prevFile = one(flags, 'prev') ?? syscheckPrevFile(path.join(RECORDS_DIR, 'system-check'), repo, outFile);
+  const prevDoc = prevFile ? readJsonFile(prevFile) : null;
+  if (prevFile && !prevDoc) fail(`--prev를 읽지 못했습니다: ${prevFile}`);
+  const out = {
+    at: new Date(healthRun.now).toISOString(),
+    repo,
+    memory: path.resolve(memory),
+    withTranscripts: withTx,
+    keys: SYSCHECK_KEYS.filter((k) => withTx || !k.transcripts).map(({ key, scope, result, system, better, loose }) => ({ key, scope, ...(result ? { result } : {}), ...(system ? { system } : {}), better, ...(loose ? { loose } : {}) })),
+    askDays: withTx ? askDays : null,
+    humanDef: HUMAN_DEF,
+    numbers,
+    kindsFrom,
+    kinds,
+    details: syscheckDetails(healthRun.result),
+    ...(prevDoc ? { prevFile: path.resolve(prevFile), prevAt: prevDoc.at ?? null, prevRepo: prevDoc.repo ?? null, compare: syscheckCompare(numbers, prevDoc.numbers ?? {}, { days: askDays, prevDays: prevDoc.askDays ?? null, sameHuman: prevDoc.humanDef === HUMAN_DEF }), kindCompare: syscheckKindCompare(kinds, prevDoc.kinds ?? {}) } : {}),
+  };
+  const text = JSON.stringify(out, null, 2);
+  if (outFile) {
+    fs.mkdirSync(path.dirname(path.resolve(outFile)), { recursive: true });
+    fs.writeFileSync(outFile, text + '\n');
+    const txtFile = outFile.replace(/\.json$/, '') + '.txt';
+    fs.writeFileSync(txtFile, formatSyscheckDetails(out.details).join('\n') + '\n');
+    const worse = (out.compare ?? []).filter((c) => c.worse).map((c) => c.key);
+    const kindWorse = (out.kindCompare ?? []).filter((c) => c.worse.length).map((c) => c.kind);
+    console.log(`건별 목록을 ${txtFile}에 썼습니다.${prevDoc ? ` 지난 점검: ${path.resolve(prevFile)}` : ' 지난 점검 없음(첫 점검).'}`);
+    console.log(`점검 숫자를 ${outFile}에 썼습니다(대상 ${Object.keys(numbers.target).length}개, 전체 ${Object.keys(numbers.global).length}개, 일 종류 ${Object.keys(kinds).length}개${prevDoc ? `, 나빠진 것 ${worse.length}개: ${worse.join(', ') || '없음'}, 나빠진 일 종류 ${kindWorse.length}개: ${kindWorse.join(', ') || '없음'}` : ''}).`);
+  } else console.log(text);
+}
 
 async function main() {
   const { _: pos, flags } = parseArgs(process.argv.slice(2));
@@ -1566,9 +2098,14 @@ async function main() {
   if (cmd === 'waste') return waste(flags);
   if (cmd === 'health') return health(flags);
   if (cmd === 'score') return scoreCmd(flags);
+  if (cmd === 'replies') return repliesCmd(sub, flags);
   if (cmd === 'exp') return expCmd(sub, flags);
+  if (cmd === 'conditions') return conditionsCmd(flags);
+  if (cmd === 'syscheck') return syscheck(flags);
+  if (cmd === 'syscheck-targets') return syscheckTargetsCmd(flags);
   if (cmd === 'devices') return devices(flags);
   if (cmd === 'savings') return savingsCmd(flags);
+  if (cmd === 'review-yield') return reviewYieldCmd(flags);
   fail(USAGE);
 }
 

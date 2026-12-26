@@ -1,4 +1,4 @@
-// 훅 등록 맞추기(kitHooks.js)를 시험한다. 시험 이름의 U2-n은 설치 바닥 설계 9.4의 번호다.
+// 훅 등록 맞추기(kitHooks.js)를 시험한다.
 // 훅 정의는 진짜 키트 정의(base, routing)와 지어낸 로컬 묶음 demo-local(fixtures/hooks/local-bundles)을 쓴다.
 
 import { describe, it } from 'node:test';
@@ -57,13 +57,13 @@ const EXPECTED = [
   'base/ask-log|PermissionRequest',
   'demo-local/demo-check|PreToolUse', 'demo-local/demo-check|Stop', 'demo-local/demo-check|UserPromptSubmit',
   'demo-local/demo-guard|PreToolUse', 'demo-local/demo-guard-b|PreToolUse',
-  'routing/brief-check|PreToolUse', 'routing/handoff-check|PreToolUse', 'routing/retro-write-allow|PermissionRequest', 'routing/stall-check|Stop', 'routing/subagent-usage|SubagentStop', 'routing/usage-autolog|SubagentStop', 'routing/wait-loop-guard|PreToolUse',
+  'routing/brief-check|PreToolUse', 'routing/handoff-check|PreToolUse', 'routing/retro-write-allow|PermissionRequest', 'routing/stall-check|Stop', 'routing/subagent-usage|SubagentStop', 'routing/usage-autolog|SubagentStop', 'routing/wait-loop-guard|PreToolUse', 'routing/workflow-check|PreToolUse',
 ].sort();
 const emptyChanges = (c) => ['added', 'removed', 'replaced', 'unknownKept', 'warnings'].every((k) => c[k].length === 0);
 
 // 훅 정의(bundles/)는 키트 원본에만 있어 설치본에서는 건너뛴다.
 describe('syncHooks', { skip: NOT_KIT_SOURCE }, () => {
-  it('U2-1 옛 꼴 등록을 정의마다 이름표 등록 하나로 바꾸고 사용자 훅은 글자 그대로 둔다', () => {
+  it('옛 꼴 등록을 정의마다 이름표 등록 하나로 바꾸고 사용자 훅은 글자 그대로 둔다', () => {
     const ctx = setup();
     const input = oldSettings();
     const userBefore = unlabelled(input).filter((c) => !/timed\.zsh/.test(c) || /user-guard/.test(c));
@@ -71,7 +71,7 @@ describe('syncHooks', { skip: NOT_KIT_SOURCE }, () => {
     assert.deepEqual(ids(settings), EXPECTED);
     assert.equal(changes.replaced.length, 11, '옛 꼴 열한 개가 모두 갈아 끼움');
     // 옛 꼴 견본에 없던 넘김 검사와 기다리는 반복문 막기만 새로 더해진다.
-    assert.deepEqual(changes.added.map((x) => x.label).sort(), ['routing/handoff-check', 'routing/wait-loop-guard']);
+    assert.deepEqual(changes.added.map((x) => x.label).sort(), ['routing/handoff-check', 'routing/wait-loop-guard', 'routing/workflow-check']);
     // 이름표 없는 명령은 사용자 훅 넷(sample 둘, user-guard, user2)뿐이고 글자가 바이트로 같다.
     const userAfter = unlabelled(settings);
     assert.equal(userAfter.length, 4);
@@ -89,7 +89,7 @@ describe('syncHooks', { skip: NOT_KIT_SOURCE }, () => {
     assert.equal(brief.timeout, 10);
   });
 
-  it('U2-2 결과에 다시 돌리면 바뀌는 것이 없다', () => {
+  it('결과에 다시 돌리면 바뀌는 것이 없다', () => {
     const ctx = setup();
     const first = sync(oldSettings(), ctx).settings;
     const again = sync(first, ctx);
@@ -98,7 +98,7 @@ describe('syncHooks', { skip: NOT_KIT_SOURCE }, () => {
     assert.deepEqual(again.settings, first);
   });
 
-  it('U2-3 retroWriteAllow가 true, false, 키 없음(개인용), 키 없음(회사용)이면 허용 훅 등록이 있음, 없음, 있음, 없음', () => {
+  it('retroWriteAllow가 true, false, 키 없음(개인용), 키 없음(회사용)이면 허용 훅 등록이 있음, 없음, 있음, 없음', () => {
     const ctx = setup();
     const has = (config) => ids(sync({}, ctx, { config }).settings).includes('routing/retro-write-allow|PermissionRequest');
     assert.equal(has({ profile: 'personal', retroWriteAllow: true }), true);
@@ -112,7 +112,7 @@ describe('syncHooks', { skip: NOT_KIT_SOURCE }, () => {
     assert.deepEqual(off.changes.removed.map((r) => r.label), ['routing/retro-write-allow']);
   });
 
-  it('U2-4 기록에 없는 묶음의 옛 꼴 등록은 빠진다', () => {
+  it('기록에 없는 묶음의 옛 꼴 등록은 빠진다', () => {
     const ctx = setup();
     delete ctx.lock.installed.routing;
     const { settings, changes } = sync(oldSettings(), ctx);
@@ -127,7 +127,7 @@ describe('syncHooks', { skip: NOT_KIT_SOURCE }, () => {
     assert.ok(!ids(dropped.settings).some((i) => i.startsWith('routing/')));
   });
 
-  it('U2-5 이름표 없이 감싸개만 품은 사용자 훅은 키트 등록으로 보지 않는다', () => {
+  it('이름표 없이 감싸개만 품은 사용자 훅은 키트 등록으로 보지 않는다', () => {
     const ctx = setup();
     const { settings } = sync(oldSettings(), ctx);
     const user2 = '`node "$HOME/.claude/subagent-system/hooks/kit-hook.cjs" user2 python3 ~/.claude/hooks/user2.py`'.slice(1, -1);
@@ -135,7 +135,7 @@ describe('syncHooks', { skip: NOT_KIT_SOURCE }, () => {
     assert.equal(scriptPathsOf(user2).join(), '~/.claude/hooks/user2.py');
   });
 
-  it('U2-6 로컬 조각의 정의 파일이 없어지면 그 등록은 그대로 두고 unknownKept에 이름을 낸다', () => {
+  it('로컬 조각의 정의 파일이 없어지면 그 등록은 그대로 두고 unknownKept에 이름을 낸다', () => {
     const ctx = setup();
     const first = sync(oldSettings(), ctx).settings;
     fs.rmSync(localPartFile(ctx.cfg, 'check'));
@@ -147,7 +147,7 @@ describe('syncHooks', { skip: NOT_KIT_SOURCE }, () => {
     assert.ok(again.changes.removed.length === 0);
   });
 
-  it('U2-7 키트 정의만 바뀌어도 로컬 묶음 등록은 그대로다', () => {
+  it('키트 정의만 바뀌어도 로컬 묶음 등록은 그대로다', () => {
     const ctx = setup();
     const first = sync(oldSettings(), ctx).settings;
     const lock = clone(ctx.lock);
@@ -157,7 +157,7 @@ describe('syncHooks', { skip: NOT_KIT_SOURCE }, () => {
     assert.deepEqual(ids(again.settings).filter((i) => i.startsWith('demo-local/')), EXPECTED.filter((i) => i.startsWith('demo-local/')));
   });
 
-  it('U2-8 정의의 matcher가 바뀌면 그 등록 하나만 새 그룹으로 갈아 끼우고 나머지는 그대로다', () => {
+  it('정의의 matcher가 바뀌면 그 등록 하나만 새 그룹으로 갈아 끼우고 나머지는 그대로다', () => {
     const ctx = setup();
     const first = sync(oldSettings(), ctx).settings;
     const file = localPartFile(ctx.cfg, 'check');
@@ -176,7 +176,7 @@ describe('syncHooks', { skip: NOT_KIT_SOURCE }, () => {
     assert.ok(emptyChanges(run(second.settings).changes), '다시 돌리면 바뀜 0');
   });
 
-  it('U2-9 timeout이 바뀌면 같은 꼴로 하나만 바뀐다', () => {
+  it('timeout이 바뀌면 같은 꼴로 하나만 바뀐다', () => {
     const ctx = setup();
     const first = sync(oldSettings(), ctx).settings;
     const file = localPartFile(ctx.cfg, 'guard');
@@ -190,7 +190,7 @@ describe('syncHooks', { skip: NOT_KIT_SOURCE }, () => {
     assert.ok(emptyChanges(syncHooks(second.settings, { defs, lock: ctx.lock, config: PERSONAL, home: HOME }).changes));
   });
 
-  it('U2-10 CLAUDE_CONFIG_DIR가 다르면 모든 키트 명령이 그 폴더를 가리키고 한 번 더 돌려도 그대로다', () => {
+  it('CLAUDE_CONFIG_DIR가 다르면 모든 키트 명령이 그 폴더를 가리키고 한 번 더 돌려도 그대로다', () => {
     const ctx = setup();
     const dir = '/tmp/kithooks-x';
     const { settings } = sync(oldSettings(), ctx, { configDir: dir });
@@ -204,7 +204,7 @@ describe('syncHooks', { skip: NOT_KIT_SOURCE }, () => {
     assert.equal(normalizeCommand(`node ${dir}/hooks/a.js`, { configDir: dir }), 'node ~/.claude/hooks/a.js');
   });
 
-  it('U2-11 옛 꼴 한 그룹의 키트 명령 둘은 그룹 둘로 갈라지고 사용자 명령은 남은 그룹에 둔다', () => {
+  it('옛 꼴 한 그룹의 키트 명령 둘은 그룹 둘로 갈라지고 사용자 명령은 남은 그룹에 둔다', () => {
     const ctx = setup();
     const input = oldSettings();
     const { settings } = sync(input, ctx);
@@ -218,7 +218,7 @@ describe('syncHooks', { skip: NOT_KIT_SOURCE }, () => {
     assert.ok(!settings.hooks.PreToolUse.some((g) => g.matcher === 'Agent|Edit|Write|Bash'), '옛 matcher 그룹은 비어 사라짐');
   });
 
-  it('U2-12 같은 이름표와 이벤트의 등록이 둘이면 하나만 남긴다', () => {
+  it('같은 이름표와 이벤트의 등록이 둘이면 하나만 남긴다', () => {
     const ctx = setup();
     const first = sync(oldSettings(), ctx).settings;
     const dup = clone(first);
@@ -230,7 +230,7 @@ describe('syncHooks', { skip: NOT_KIT_SOURCE }, () => {
     assert.deepEqual(settings, first, '결과가 정의대로 한 벌인 처음 결과와 같음');
   });
 
-  it('U2-13 끈 훅은 등록하지 않고 두 번째 돌림에는 바뀌는 것이 없다', () => {
+  it('끈 훅은 등록하지 않고 두 번째 돌림에는 바뀌는 것이 없다', () => {
     const ctx = setup();
     const config = { ...PERSONAL, disabledHooks: ['demo-local/demo-guard'] };
     const first = sync(oldSettings(), ctx, { config });
@@ -242,7 +242,7 @@ describe('syncHooks', { skip: NOT_KIT_SOURCE }, () => {
     assert.ok(ids(sync(first.settings, ctx).settings).includes('demo-local/demo-guard|PreToolUse'));
   });
 
-  it('U2-14 모르는 이벤트 이름은 경고하고 등록은 한다', () => {
+  it('모르는 이벤트 이름은 경고하고 등록은 한다', () => {
     const ctx = setup();
     const file = localPartFile(ctx.cfg, 'guard');
     fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('"event": "PreToolUse", "matcher": "Bash", "command": "python3 \\"$HOME/.claude/hooks/demo-guard.py\\""', '"event": "FooBar", "command": "python3 \\"$HOME/.claude/hooks/demo-guard.py\\""'));
@@ -271,12 +271,12 @@ describe('syncHooks', { skip: NOT_KIT_SOURCE }, () => {
 });
 
 describe('compareHooks', { skip: NOT_KIT_SOURCE }, () => {
-  it('U2-15 이름표 꼴과 옛 꼴의 같은 내용은 차이 0이고 matcher 하나를 바꾸면 그것 하나만 나온다', () => {
+  it('이름표 꼴과 옛 꼴의 같은 내용은 차이 0이고 matcher 하나를 바꾸면 그것 하나만 나온다', () => {
     const ctx = setup();
     const old = oldSettings();
     const labelledForm = sync(old, ctx).settings;
-    // 옛 꼴 견본에 없는 새 훅(넘김 검사, 기다리는 반복문 막기)은 견줄 짝이 없으니 이름표 꼴에서 뺀다.
-    for (const g of labelledForm.hooks.PreToolUse) g.hooks = g.hooks.filter((h) => !/routing\/(?:handoff-check|wait-loop-guard)/.test(h.command));
+    // 옛 꼴 견본에 없는 새 훅(넘김 검사, 기다리는 반복문 막기, Workflow 점검)은 견줄 짝이 없으니 이름표 꼴에서 뺀다.
+    for (const g of labelledForm.hooks.PreToolUse) g.hooks = g.hooks.filter((h) => !/routing\/(?:handoff-check|wait-loop-guard|workflow-check)/.test(h.command));
     labelledForm.hooks.PreToolUse = labelledForm.hooks.PreToolUse.filter((g) => g.hooks.length);
     // 옛 꼴 쪽에서 brief-check의 matcher는 Agent|Edit|Write|Bash라 키트 견본 Agent와 다르다. 같은 내용으로 맞춰 견준다.
     old.hooks.PreToolUse.find((g) => g.matcher === 'Agent|Edit|Write|Bash').matcher = 'Agent';

@@ -51,23 +51,27 @@
     "self-improve": [
       "subagent-system/scripts/subagent-retro.js",
       "subagent-system/docs/RETRO.md",
+      "subagent-system/docs/OPERATING_MODEL.md",
       "subagent-system/docs/AUTO_RETRO.md",
       "subagent-system/scripts/speed-review.js",
       "subagent-system/hooks/brief-check.js",
+      "subagent-system/hooks/workflow-check.js",
       "subagent-system/hooks/stall-check.js",
       "subagent-system/hooks/wait-loop-guard.js",
       "subagent-system/hooks/usage-autolog.js"
     ],
     "proactive-fix": [
       "subagent-system/scripts/docHealth.js",
+      "subagent-system/scripts/state-check.js",
       "subagent-system/scripts/work-metrics.js",
-      "subagent-system/hooks/git/pre-commit.d/20-moved-refs.cjs"
+      "subagent-system/hooks/git/pre-commit.d/20-moved-refs.cjs",
+      "skills/system-check/**"
     ]
   },
   "records": [
     "records/subagent-usage.tsv",
     "records/subagent-cost.tsv",
-    "records/corrections.tsv",
+    "records/subagent-corrections.tsv",
     "records/retro.lock"
   ]
 }

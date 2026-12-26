@@ -21,7 +21,8 @@
     "personalMarkers",
     "installAnswers",
     "outsideLinesKept",
-    "privateNames"
+    "privateNames",
+    "checkModes"
   ],
   "uses": [],
   "serves": {
@@ -47,5 +48,7 @@
       "subagent-system/scripts/claudeMdTidy.js"
     ]
   },
-  "records": []
+  "records": [
+    "records/hook-alerts.tsv"
+  ]
 }

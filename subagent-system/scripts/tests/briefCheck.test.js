@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const SUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const HOOK = path.join(SUB, 'hooks', 'brief-check.js');
-const { parseRoutingTable } = createRequire(import.meta.url)(HOOK);
+const { parseRoutingTable, launchedInSession, reReviewProblem } = createRequire(import.meta.url)(HOOK);
 
 const TABLE = [
   '| | low | medium | high | xhigh |',
@@ -92,6 +92,7 @@ describe('지시문 검사 훅 brief-check', () => {
   it('prompt나 description에 높임 까닭이 있으면 통과한다', () => {
     assert.equal(run({ subagent_type: 'opus-high', description: '문서 작성', prompt: brief(GOAL + DOC + '높임: 판단이 갈려 놓치면 신호가 없다\n') }).out, null);
     assert.equal(run({ subagent_type: 'opus-high', description: '문서 작성 높임: 범위가 넓다', prompt: brief(GOAL + DOC) }).out, null);
+    assert.equal(run({ subagent_type: 'opus-high', description: '문서 작성', prompt: brief(GOAL + DOC + '- **높임:** 「판정」이 갈린다\n') }).out, null, '굵은 글씨로 적은 까닭도 까닭이다');
   });
 
   it('올림 줄이 있으면 표 칸보다 높은 정의여도 통과하고, 거절 문구가 올림 길도 알린다', () => {
@@ -105,6 +106,13 @@ describe('지시문 검사 훅 brief-check', () => {
     const msg = reason(run({ subagent_type: 'opus-xhigh', description: '문서 작성', prompt: brief('올림: 앞 실패\n') }));
     assert.match(msg, /`목표:` 줄/);
     assert.match(msg, /결정 문서 경로/);
+  });
+
+  it('높임이 「없음」이거나 비었으면 까닭이 아니라 표 칸보다 높은 정의를 막고, 표 칸의 정의면 지나간다', () => {
+    for (const v of ['높임: 없음', '높임:없음(표대로)', '높임:', '**높임:** 없음', '높임: (없음)', '높임: `없음`', '높임: -', '높임: 해당 없음']) {
+      assert.match(reason(run({ subagent_type: 'opus-high', description: '문서 작성', prompt: brief(GOAL + DOC + v + '\n') })), /까닭으로 보지 않는다/, v);
+    }
+    assert.equal(run({ subagent_type: 'sonnet-medium', description: '문서 작성', prompt: brief(GOAL + DOC + '높임: 없음\n') }).out, null);
   });
 
   it('표 칸과 같거나 낮은 정의는 높임이 없어도 통과한다', () => {
@@ -192,11 +200,11 @@ describe('지시문 검사 훅 brief-check', () => {
   describe('묶음 판정 검사는 번호가 이름표로 선 꼴만 묶음 표시로 본다', () => {
     const { isBatchJudging } = createRequire(import.meta.url)(HOOK);
     it('이름표 꼴은 묶음 표시다', () => {
-      assert.equal(isBatchJudging('PLAN.md의 「묶음 2. 비로그인 편집기」를 적용한다.', '구현'), true);
-      assert.equal(isBatchJudging('구현을 적용한다.', '구현과 문서: 편집기(묶음 3, 서버 함수)'), true);
+      assert.equal(isBatchJudging('PLAN.md의 「묶음 2. 설정 화면」를 적용한다.', '구현'), true);
+      assert.equal(isBatchJudging('구현을 적용한다.', '구현과 문서: 설정 화면(묶음 3, 저장 함수)'), true);
       assert.equal(isBatchJudging('표의 묶음 01을 채워 판정한다.', '문서 점검'), true);
       assert.equal(isBatchJudging('맡은 묶음(묶음 1, 흐름 문서)을 점검한다.', '점검'), true);
-      assert.equal(isBatchJudging('rhaul/apply/packet-02.md를 적용한다.', '문서 갱신'), true);
+      assert.equal(isBatchJudging('docs/apply/packet-02.md를 적용한다.', '문서 갱신'), true);
       assert.equal(isBatchJudging('검수한다.', '문서 검토 묶음 2 보고'), true);
     });
     it('개수, 차례, 단위, 이상이 붙은 셈 말은 묶음 표시가 아니다', () => {
@@ -206,15 +214,15 @@ describe('지시문 검사 훅 brief-check', () => {
       assert.equal(isBatchJudging('판정한다.', '용어 점검 첫 묶음 13건 반영'), false);
     });
     it('판정, 적용, 검수, 점검 낱말이 없으면 이름표가 있어도 보지 않는다', () => {
-      assert.equal(isBatchJudging('「묶음 2. 편집기」를 만든다.', '구현(묶음 2)'), false);
+      assert.equal(isBatchJudging('「묶음 2. 설정 화면」를 만든다.', '구현(묶음 2)'), false);
     });
     it('셈 말만 있는 긴 지시는 지킬 결정 줄이 없어도 막지 않는다', () => {
       const p = brief(GOAL + DOC + '효과 표 묶음 6개를 판정한다.\n');
       assert.equal(run({ subagent_type: 'opus-medium', description: '문서 내용 검토: 판정', prompt: p }, { routing: null }).out, null);
     });
     it('이름표가 있는 나눈 묶음 일은 지킬 결정 줄이 없으면 막는다', () => {
-      const p = brief(GOAL + DOC + 'PLAN.md의 「묶음 2. 비로그인 편집기」를 적용한다.\n');
-      assert.match(reason(run({ subagent_type: 'sonnet-medium', description: '구현과 문서: 편집기(묶음 2)', prompt: p })), /부딪힐 때/);
+      const p = brief(GOAL + DOC + 'PLAN.md의 「묶음 2. 설정 화면」를 적용한다.\n');
+      assert.match(reason(run({ subagent_type: 'sonnet-medium', description: '구현과 문서: 설정 화면(묶음 2)', prompt: p })), /부딪힐 때/);
     });
   });
 
@@ -230,7 +238,7 @@ describe('지시문 검사 훅 brief-check', () => {
     });
   });
 
-  describe('결정어(U4-11)', () => {
+  describe('결정어', () => {
     const configWith = (words) => {
       const cfg = fs.mkdtempSync(path.join(os.tmpdir(), 'brief-cfg-'));
       fs.mkdirSync(path.join(cfg, 'subagent-system'));
@@ -335,6 +343,18 @@ describe('지시문 검사 훅 brief-check', () => {
       assert.match(reason(run(low, { records: rec, transcript: t })), /1건이다/);
     });
 
+    it('대화 기록을 한 문자열로 읽지 않는다(약 512MB를 넘으면 오류가 나고, 훅은 그 오류를 통과로 친다)', () => {
+      const t = path.join(rec, 'whole-read.jsonl');
+      const call = (def, description) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Agent', input: { subagent_type: def, description, prompt: '앞 지시' } }] } });
+      fs.writeFileSync(t, [call('haiku-high', '분석과 가공'), call('opus-medium', '최종 코드 리뷰: 가')].join('\n') + '\n');
+      const real = fs.readFileSync;
+      fs.readFileSync = (f, ...rest) => { if (String(f).endsWith('.jsonl')) throw new Error('통째로 읽음'); return real(f, ...rest); };
+      try {
+        assert.equal(launchedInSession(t, 'haiku-high', '분석과 가공'), 1);
+        assert.match(reReviewProblem('다시 리뷰: 고친 커밋만 본다', '최종 코드 리뷰: 나', t), /새 리뷰어/);
+      } finally { fs.readFileSync = real; }
+    });
+
     it('이 세션에서 띄운 시험이라도 마지막 회고 경계 앞의 것은 세지 않는다', () => {
       usage(['회고\t-\t회고\t2026-11-07T20:08:35.776Z\t1\t0\t-']);
       const t = path.join(rec, 'session-old.jsonl');
@@ -356,8 +376,62 @@ describe('지시문 검사 훅 brief-check', () => {
       assert.equal(run({ ...low, description: '분석과 가공 높임: 범위가 넓다', subagent_type: 'sonnet-medium' }, { records: rec }).out, null);
     });
 
+    it('원래 칸이 haiku인 시험 표시도 haiku 칸 정의로 보내면 deny한다(짧은 지시도 같다)', () => {
+      // haiku 정의를 통째로 건너뛰어 haiku-high 칸의 시험 표시가 8건 동안 한 번도 걸리지 않았다.
+      const haikuTable = path.join(rec, 'haiku-table.md');
+      fs.writeFileSync(haikuTable, TABLE.replace('| **Haiku** | 파일 탐색과 검색 | 번역 키 반영 | | |', '| **Haiku** | 파일 탐색과 검색 | 번역 키 반영 | 계획 구현「(시험: 2건 이상 `haiku-medium`)」 | |'));
+      usage(['회고\t-\t회고']);
+      const high = { subagent_type: 'haiku-high', description: '계획 구현: 예산 조건', prompt: brief(GOAL + DOC) };
+      assert.match(reason(run(high, { records: rec, routing: haikuTable })), /시험 건너뜀:/);
+      assert.match(reason(run({ ...high, prompt: '짧은 지시' }, { records: rec, routing: haikuTable })), /0건이다/);
+      assert.equal(run({ ...high, subagent_type: 'haiku-medium' }, { records: rec, routing: haikuTable }).out, null);
+      assert.equal(run({ ...high, prompt: brief('시험 건너뜀: 단계가 길다\n') }, { records: rec, routing: haikuTable }).out, null);
+    });
+
     it('사용 기록을 못 읽으면 시험 검사만 건너뛴다', () => {
       assert.equal(run(low).out, null);
+    });
+  });
+
+  describe('짝 표시 칸', () => {
+    const rec = fs.mkdtempSync(path.join(os.tmpdir(), 'brief-check-pair-'));
+    const table = path.join(rec, 'pair-table.md');
+    fs.writeFileSync(table, TABLE.replace('최종 코드 리뷰 「(고정)」', '최종 코드 리뷰 「(고정)」 (짝: `opus-medium`)'));
+    const pairs = (n, ids = true) => fs.writeFileSync(path.join(rec, 'pair-trials.tsv'), ['시각\t칸', ...Array.from({ length: n }, (_, i) => ['t', '최종 코드 리뷰', 'x', 'opus-high', '2', '통과', 'opus-medium', '1', '통과', '', ...(ids ? [`a${i}`, `b${i}`] : [])].join('\t'))].join('\n') + '\n');
+    const t = path.join(rec, 'session.jsonl');
+    const launched = (...defs) => fs.writeFileSync(t, defs.map((d) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'x', name: 'Agent', input: { subagent_type: d, description: '최종 코드 리뷰: 묶음', prompt: 'x' } }] } })).join('\n') + '\n');
+    const review = { subagent_type: 'opus-high', description: '최종 코드 리뷰: 묶음', prompt: brief(GOAL + DOC) };
+    const go = (input = review) => run(input, { records: rec, routing: table, transcript: t }).out;
+
+    it('칸의 정의로 처음 보낼 때 막지 않고 짝 시험을 알린다', () => {
+      pairs(1);
+      launched('opus-high');
+      const out = go().hookSpecificOutput;
+      assert.equal(out.permissionDecision, undefined);
+      assert.match(out.additionalContext, /opus-medium.*1\/3건/);
+    });
+
+    it('이 세션에서 이미 알렸거나 아래 정의로도 보냈으면 알리지 않는다', () => {
+      pairs(1);
+      launched('opus-high', 'opus-high');
+      assert.equal(go(), null);
+      launched('opus-high', 'opus-medium');
+      assert.equal(go(), null);
+    });
+
+    it('짝 시험 세 건이 적혔으면 알리지 않고, agentId 없는 옛 줄은 세지 않는다', () => {
+      launched('opus-high');
+      pairs(3);
+      assert.equal(go(), null);
+      pairs(3, false);
+      assert.match(go().hookSpecificOutput.additionalContext, /0\/3건/);
+    });
+
+    it('아래 정의로 보내는 짝 자체와 짝 표시가 없는 칸은 알리지 않는다', () => {
+      pairs(0);
+      launched('opus-medium');
+      assert.equal(go({ ...review, subagent_type: 'opus-medium' }), null);
+      assert.equal(go({ ...medium, prompt: brief(GOAL + DOC) }), null);
     });
   });
 
@@ -372,7 +446,7 @@ describe('지시문 검사 훅 brief-check', () => {
 describe('실무자에게 커밋을 시키는 지시 가르기', () => {
   const { gitStateAsk } = createRequire(import.meta.url)(HOOK);
   it('하지 말라는 문장과 「」 인용 안의 커밋 말은 시키는 것으로 보지 않는다', () => {
-    // 2026-11-08 오탐 두 건: 금지 문장 속 명령 이름, 만들 훅이 찍을 안내 문구.
+    // 오탐 두 건: 금지 문장 속 명령 이름, 만들 훅이 찍을 안내 문구.
     assert.equal(gitStateAsk('임시 폴더에 `git worktree add --detach x`로 만들지 말고 함수를 걸어 본다.'), false);
     assert.equal(gitStateAsk('안내 「새 자리로 고친 뒤 다시 커밋한다」를 찍는다.'), false);
     assert.equal(gitStateAsk('결정 문서 a.md 를 읽되 `git commit`은 쓰지 않는다.'), false);
@@ -404,21 +478,21 @@ describe('다른 세션에 일을 넘기는 메시지', () => {
   });
   it('이 세션이 이름을 붙여 띄운 실무자에게 보내는 이어 말은 넘김이 아니다', () => {
     const t = path.join(tmp, 'session.jsonl');
-    const launch = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'u1', name: 'Agent', input: { description: '고치기', subagent_type: 'opus-high', name: 'turn-play-fix', prompt: '목표: x' } }] } });
-    const other = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: '"name":"turn-play-fix" 라고 적은 글' }] } });
+    const launch = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'u1', name: 'Agent', input: { description: '고치기', subagent_type: 'opus-high', name: 'sample-fix', prompt: '목표: x' } }] } });
+    const other = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: '"name":"sample-fix" 라고 적은 글' }] } });
     fs.writeFileSync(t, `${other}\n`);
-    const msg = { to: 'turn-play-fix', message: '끝나면 메인이 따로 맡깁니다. 다시 확인해 주세요.' };
+    const msg = { to: 'sample-fix', message: '끝나면 메인이 따로 맡깁니다. 다시 확인해 주세요.' };
     assert.equal(handoffProblems(msg, { transcriptPath: t }).length, 1);
     fs.writeFileSync(t, `${other}\n${launch}\n`);
     assert.deepEqual(handoffProblems(msg, { transcriptPath: t }), []);
-    assert.deepEqual(handoffProblems({ to: 'turn-play-fix [pane 2]', message: msg.message }, { transcriptPath: t }), []);
+    assert.deepEqual(handoffProblems({ to: 'sample-fix [pane 2]', message: msg.message }, { transcriptPath: t }), []);
     // 세션 이름으로 보낸 넘김은 그대로 막는다.
     assert.equal(handoffProblems({ to: 'other-session', message: msg.message }, { transcriptPath: t }).length, 1);
     // 대화 기록을 못 읽으면 지금처럼 검사한다.
     assert.equal(handoffProblems(msg, { transcriptPath: path.join(tmp, 'none.jsonl') }).length, 1);
   });
   it('실무자에게 보내는 이어 말과 넘김이 아닌 메시지는 보지 않는다', () => {
-    assert.deepEqual(handoffProblems({ to: 'a7f17c342defcf26c', message: '넘김 절을 고쳐라' }), []);
+    assert.deepEqual(handoffProblems({ to: 'a4444444444444444', message: '넘김 절을 고쳐라' }), []);
     assert.deepEqual(handoffProblems({ to: 'kit-session', message: '오탐 두 건을 알립니다' }), []);
   });
 });
@@ -427,18 +501,24 @@ describe('고치는 일의 끝난 기준에 전체 시험만 주는 지시', () 
   const { fullTestOnly } = createRequire(import.meta.url)(HOOK);
   const base = '할 일: 훅을 고친다.\n끝난 기준: 키트 시험(`node --test tests/*.test.js`) EXIT=0.';
   it('중간 확인도 끝에 한 번도 없으면 잡는다', () => {
-    // 전체 시험 명령만 주면 실무자가 고칠 때마다 한 번에 10분짜리를 돌린다(2026-11-08).
+    // 전체 시험 명령만 주면 실무자가 고칠 때마다 한 번에 10분짜리를 돌린다.
     assert.equal(fullTestOnly(base, '구현과 문서: 훅 고치기'), true);
   });
   it('전체는 끝에 한 번이라고 적었거나 고친 파일의 시험을 따로 적으면 통과한다', () => {
     assert.equal(fullTestOnly(base + '\n작업 중에는 고친 파일의 시험만 돌리고 전체는 끝에 한 번.', '구현과 문서: 훅 고치기'), false);
+  });
+  it('조사를 뺀 「고친 시험 파일만」과 「전체 시험은 메인이 돌린다」도 범위를 준 것으로 본다', () => {
+    // 여러 세션이 함께 일할 때 전체 시험은 메인이 돌리는데, 그렇게 적은 지시가 두 번 헛막혔다.
+    for (const scope of ['작업 중에는 고친 시험 파일만 돌린다. 전체 시험은 돌리지 않는다.', '끝에도 고친 파일 시험을 돌린다.', '전체 시험은 메인이 push 전에 돌린다.', '고치는 동안에는 그 파일만 돌리고, 끝에 설치 시험을 뺀 묶음을 한 번 돌린다.', '설치 시험까지 넣은 전체는 메인이 돌린다.']) {
+      assert.equal(fullTestOnly(`${base}\n${scope}`, '구현과 문서: 훅 고치기'), false, scope);
+    }
   });
   it('시험을 돌리는 것이 일인 지시와 고치지 않는 지시는 보지 않는다', () => {
     assert.equal(fullTestOnly(base, '시험 실행과 결과 정리: 키트'), false);
     assert.equal(fullTestOnly('끝난 기준: 전체 시험 결과를 표로 낸다.', '분석과 가공: 결과'), false);
   });
   it('파일을 고치지 않는다고 밝혔거나 판정 파일만 쓰게 한 지시는 일 종류와 상관없이 보지 않는다', () => {
-    // 일 종류가 문서 내용 검토인 판정 지시가 제약의 전체 시험 말과 「판정 대상에 넣는다」에 걸려 헛막혔다(2026-11-08).
+    // 일 종류가 문서 내용 검토인 판정 지시가 제약의 전체 시험 말과 「판정 대상에 넣는다」에 걸려 헛막혔다.
     const review = '목표: 바퀴 5를 판정한다. 끝난 기준: 판정 파일에 막음 표를 쓴다.\n판정 대상에 넣는다.\n하지 말 것:\n- 파일을 고치지 않는다(판정 파일만 쓴다).\n- 키트 전체 시험(`node --test tests/*.test.js`)은 메인이 이미 돌렸다.';
     assert.equal(fullTestOnly(review, '문서 내용 검토: 바퀴 5 판정'), false);
     assert.equal(fullTestOnly('할 일: 훅을 고친다.\n끝난 기준: 판정 파일만 쓴다. 전체 시험은 보지 않는다.', '구현과 문서: 판정'), false);
@@ -448,62 +528,6 @@ describe('고치는 일의 끝난 기준에 전체 시험만 주는 지시', () 
     for (const limit of ['그 밖의 파일은 고치지 않는다.', '너는 문서를 고치지 않는다. 시험 파일은 고쳐도 된다.', '개발 DB에 이미 들어간 앞 회차 파일은 고치지 않는다.']) {
       assert.equal(fullTestOnly(`${base}\n${limit}`, '구현과 문서: 훅 고치기'), true, limit);
     }
-  });
-});
-
-describe('목업대로 옮기는 일의 사용자 확인 줄', () => {
-  // 확인받지 않은 화면의 목업까지 「목업 그대로 이식」으로 맡겨 사용자가 「목업 나한테 안 보여주지 않았어?」라고 짚었다.
-  const mk = (readme) => {
-    const d = fs.mkdtempSync(path.join(dir, 'mk-'));
-    const m = path.join(d, 'content', 'mockups-v2');
-    fs.mkdirSync(path.join(m, 'shots'), { recursive: true });
-    if (readme !== null) fs.writeFileSync(path.join(m, 'README.md'), readme);
-    return m;
-  };
-  const impl = (m, extra = '') => ({ subagent_type: 'sonnet-medium', description: '구현과 문서: 목록과 상세 화면 목업 그대로 이식', prompt: brief(GOAL + DOC + `목록 화면을 새 목업대로 고친다. 목업 판: ${m}/shots/list-1440.png\n${extra}`) });
-
-  it('목업 폴더 README에 확인 줄이 없으면 막고 폴더를 알린다', () => {
-    const m = mk('# 새 목업\n판정 7회차 통과\n');
-    const r = reason(run(impl(m)));
-    assert.match(r, /사용자 확인 줄이 없다/);
-    assert.ok(r.includes(m));
-  });
-
-  it('README가 없어도 막는다', () => {
-    assert.match(reason(run(impl(mk(null)))), /사용자 확인 줄이 없다/);
-  });
-
-  it('README에 확인 줄이 있으면 통과한다', () => {
-    const m = mk('# 새 목업\n사용자 확인: 11-08 목록, 상세, 결과 「목록방식은 괜찮아보여」\n');
-    assert.equal(run(impl(m)).out, null);
-  });
-
-  it('지시문에만 확인 줄이 있고 목업 폴더가 있으면 README 줄을 요구한다', () => {
-    const m = mk('# 새 목업\n');
-    assert.match(reason(run(impl(m, '사용자 확인: 11-08 목록 화면\n'))), /README\.md에 사용자 확인 줄/);
-  });
-
-  it('목업 폴더가 지시에 없으면 지시문의 확인 줄이나 없음(까닭)을 받는다', () => {
-    const art = { subagent_type: 'sonnet-medium', description: '구현과 문서: 사과 멀티 판 목업 옮기기', prompt: brief(GOAL + DOC + '목업: 아티팩트 https://claude.ai/artifact/x 대로 옮긴다.\n') };
-    assert.match(reason(run(art)), /확인한 표시가 없다/);
-    assert.equal(run({ ...art, prompt: art.prompt + '\n사용자 확인: 11-04 판 화면 「빼고가자」\n' }).out, null);
-    assert.equal(run({ ...art, prompt: art.prompt + '\n사용자 확인: 없음(사용자가 직접 그린 목업)\n' }).out, null);
-  });
-
-  it('옮긴 결과를 보는 리뷰, 판정 지시와 「」 안의 인용은 보지 않는다', () => {
-    const m = mk(null);
-    assert.equal(run({ ...impl(m), description: '최종 코드 리뷰: 목록 새 목업 이식' }).out, null);
-    const quoted = { subagent_type: 'sonnet-medium', description: '구현과 문서: 훅 고치기', prompt: brief(GOAL + DOC + '「목업 그대로 이식」으로 맡기는 일을 막는 훅을 고친다.\n') };
-    assert.equal(run(quoted).out, null);
-  });
-
-  it('결정어는 사용자 설정을 따른다', () => {
-    const cfg = fs.mkdtempSync(path.join(dir, 'cfg-'));
-    fs.mkdirSync(path.join(cfg, 'subagent-system'));
-    fs.writeFileSync(path.join(cfg, 'subagent-system', 'config.json'), JSON.stringify({ decisionWords: ['대표'] }));
-    const m = mk('대표 확인: 11-08 목록 화면 「괜찮아보여」\n');
-    assert.equal(run(impl(m), { configDir: cfg }).out, null);
-    assert.match(reason(run(impl(mk('사용자 확인: x\n')), { configDir: cfg })), /대표 확인 줄이 없다/);
   });
 });
 
@@ -527,138 +551,117 @@ describe('뒤에서 돌리는 실무자 이름 막기', () => {
   });
 });
 
-// work-bundle.js는 회사 규칙 묶음 파일이라 그 묶음이 없는 설치본 시험에서는 건너뛴다.
-const WORK_SCRIPT = path.join(SUB, 'scripts', 'work-bundle.js');
-describe('작업 문서가 결정 문서인 지시의 묶음 줄', { skip: !fs.existsSync(WORK_SCRIPT) }, () => {
-  const WORKDOC = '# sign-up-form\n<!-- work-doc -->\n목표: 가입 단추가 한 번만 눌린다.\n끝난 기준: 시나리오 통과.\n일 종류: 그 밖(시험)\n\n## 결정\n| 결정 이름 | 정한 것 | 왜 | 버린 안 |\n|:--|:--|:--|:--|\n| 가입 단추 | 한 번만 누른다 | 「한 번만 시작」 | 전원 동의: 느림 |\n\n## 걸리는 규칙\n- R1 TIME-12\n\n## 시나리오\n- S1 새로고침하면 잇는다 (걸린 규칙: R1) | 시험: 판정(UI_WORK 「판정」)\n\n## 아직 안 정한 것\n';
-  const RULES = '# 시간\n\n## TIME-12 글 이어 쓰기\n- 값: 새로고침하면 잇는다.\n';
-  // 작업 문서와 규칙 문서가 든 임시 프로젝트를 만들고 묶음 파일을 엮어 경로를 돌려준다.
-  function setup() {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'brief-bundle-'));
-    fs.mkdirSync(path.join(root, 'docs', 'plan'), { recursive: true });
-    fs.mkdirSync(path.join(root, 'docs', 'rules'), { recursive: true });
-    const work = path.join(root, 'docs', 'plan', 'sign-up-form.md');
-    fs.writeFileSync(work, WORKDOC);
-    fs.writeFileSync(path.join(root, 'docs', 'rules', 'rules_time.md'), RULES);
-    fs.writeFileSync(path.join(root, 'docs', 'order.md'), '# 작업 방법\n\n## 순서\n1. 규칙을 읽는다.\n');
-    fs.mkdirSync(path.join(root, '.claude'), { recursive: true });
-    fs.writeFileSync(path.join(root, '.claude', 'work-docs.json'), JSON.stringify({ kinds: { 시험: [{ file: ['docs/order.md'], sections: ['순서'] }] } }));
-    const r = spawnSync(process.execPath, [WORK_SCRIPT, '--work', work, '--root', root, '--home', path.join(root, 'home'), '--rules', path.join(root, 'docs', 'rules'), '--out', path.join(root, 'out')], { encoding: 'utf8' });
-    assert.equal(r.status, 0, r.stdout + r.stderr);
-    return { root, work, bundle: JSON.parse(r.stdout).path };
-  }
-  const ask = (work, bundleLine) => run({ ...medium, prompt: brief(GOAL + `결정 문서: ${work}\n` + (bundleLine ? `묶음: ${bundleLine}\n` : '')) });
-
-  it('작업 문서를 결정 문서로 주고 묶음 줄이 없으면 deny하고 엮는 명령을 알린다', () => {
-    const { work } = setup();
-    const r = reason(ask(work, ''));
-    assert.match(r, /묶음: <경로>/);
-    assert.match(r, /work-bundle\.js --work /);
+describe('보고 .md 파일 쓰기 지시(10)', () => {
+  const { reportFileLine } = createRequire(import.meta.url)(HOOK);
+  it('보고를 scratchpad의 .md에 쓰게 하는 줄을 잡는다', () => {
+    assert.match(reportFileLine('판정만 한다. 보고 파일은 `/private/tmp/x/scratchpad/backlog-tidy/report-B.md`에 쓴다(폴더가 없으면 만든다).'), /report-B\.md/);
+    assert.match(reportFileLine('판정표는 /tmp/s/scratchpad/judge.md로 저장한다'), /judge\.md/);
   });
-
-  it('맞는 묶음 줄이 있으면 통과한다', () => {
-    const { work, bundle } = setup();
-    assert.equal(ask(work, bundle).out, null);
-  });
-
-  it('작업 문서가 바뀌어 묶음이 낡았으면 deny하고 바뀐 원본과 다시 엮는 명령을 알린다', () => {
-    const { work, bundle } = setup();
-    fs.appendFileSync(work, '- 한 줄 더\n');
-    const r = reason(ask(work, bundle));
-    assert.match(r, /낡았다/);
-    assert.match(r, /sign-up-form/);
-    assert.match(r, /work-bundle\.js --work /);
-  });
-
-  it('걸리는 규칙 원문이 바뀌어도 묶음이 낡았다고 막는다', () => {
-    const { root, work, bundle } = setup();
-    fs.appendFileSync(path.join(root, 'docs', 'rules', 'rules_time.md'), '- 값 하나 더: 8\n');
-    assert.match(reason(ask(work, bundle)), /낡았다/);
-  });
-
-  it('묶음 줄의 파일이 없거나 다른 작업 문서의 묶음이면 deny한다', () => {
-    const a = setup();
-    const b = setup();
-    assert.match(reason(ask(a.work, path.join(a.root, 'nope.md'))), /묶음 파일이 아니거나 없다/);
-    assert.match(reason(ask(a.work, b.bundle)), /의 것인데 결정 문서는/);
-  });
-
-  it('작업 문서 표시가 없는 결정 문서나 파일이 없는 경로는 묶음 줄을 요구하지 않는다', () => {
-    const { root } = setup();
-    const plain = path.join(root, 'docs', 'plan', 'big.md');
-    fs.writeFileSync(plain, '# 큰 결정 문서\n| 가입 단추 | 한 번만 |\n');
-    assert.equal(ask(plain, '').out, null);
-    // 표시를 문서 가운데 예로 보이는 문서(규칙 문서)도 작업 문서가 아니다.
-    const example = path.join(root, 'docs', 'plan', 'rules.md');
-    fs.writeFileSync(example, '# 규칙\n\n본문\n\n```\n<!-- work-doc -->\n```\n'.replace('본문', '가'.repeat(5) + '\n1\n2\n3'));
-    assert.equal(ask(example, '').out, null);
-    assert.equal(ask(path.join(root, 'docs', 'plan', 'nope.md'), '').out, null);
-  });
-
-  it('회사 규칙 묶음이 안 깔리면 이 검사도 쉰다', () => {
-    const { work } = setup();
-    const cfg = fs.mkdtempSync(path.join(os.tmpdir(), 'brief-bundle-cfg-'));
-    fs.mkdirSync(path.join(cfg, 'subagent-system'), { recursive: true });
-    fs.writeFileSync(path.join(cfg, 'subagent-system', 'bundles.lock.json'), JSON.stringify({ lockVersion: 1, installed: { routing: { options: [], parts: {} } } }));
-    assert.equal(run({ ...medium, prompt: brief(GOAL + `결정 문서: ${work}\n`) }, { configDir: cfg }).out, null);
+  it('읽을 보고와 자료 파일, 답 본문 보고는 잡지 않는다', () => {
+    assert.equal(reportFileLine('반영할 보고(그대로 따른다): /private/tmp/s/scratchpad/docs-tidy/doc-drift.md (막음 5)'), '');
+    assert.equal(reportFileLine('보고는 /tmp/s/scratchpad/a.md를 읽고 답 본문으로 낸다'), '');
+    assert.equal(reportFileLine('분류 결과는 /tmp/s/scratchpad/labels.tsv에 쓴다'), '');
+    assert.equal(reportFileLine('보고는 답 본문으로 받는다'), '');
   });
 });
 
-// 큰 결정 문서(decision-doc 표시)를 절 없이 통째로 가리킨 지시는 묶음 줄이 없으면 막고, 절을 달았으면 알리기만 한다.
-describe('큰 결정 문서를 가리킨 지시의 묶음 줄', { skip: !fs.existsSync(WORK_SCRIPT) }, () => {
-  const BIG = '<!-- decision-doc -->\n# 개편\n\n| 결정 이름 | 정한 것 |\n|:--|:--|\n| 목록 칩 | 14px |\n';
-  function bigDoc(head = BIG) {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'brief-big-'));
-    const big = path.join(root, 'BIG.md');
-    fs.writeFileSync(big, head);
-    return { root, big };
-  }
-  const ask = (line, extra = '', opts) => run({ ...medium, prompt: brief(GOAL + line + '\n' + extra) }, opts);
+describe('큰 diff 파일을 통째로 넘기는 지시', () => {
+  const { bigDiffProblem } = createRequire(import.meta.url)(HOOK);
+  const big = path.join(dir, 'all.diff');
+  const small = path.join(dir, 'one.patch');
+  fs.writeFileSync(big, '+x\n'.repeat(20_000));
+  fs.writeFileSync(small, '+x\n'.repeat(100));
 
-  it('절 없이 통째로 가리키고 묶음 줄이 없으면 막고, 작업 문서 만들기와 엮는 명령과 출구를 알린다', () => {
-    const { big } = bigDoc();
-    const r = reason(ask(`결정 문서: ${big}`));
-    assert.match(r, /큰 결정 문서/);
-    assert.match(r, /work-bundle\.js --work <작업 문서>/);
-    assert.match(r, /작업 문서/);
-    assert.match(r, /묶음: 없음\(까닭\)/);
-    // 다음 줄에 경로가 있는 꼴도 같다.
-    assert.match(reason(run({ ...medium, prompt: brief(GOAL + `결정 문서:\n${big}\n`) })), /큰 결정 문서/);
+  it('한 번에 읽히지 않는 크기의 diff 경로를 주면 막는다', () => {
+    assert.match(bigDiffProblem(`리뷰할 diff는 ${big} 이다`), /all\.diff, 60KB/);
   });
-
-  it('절을 달았으면 막지 않고 알리기만 한다(additionalContext)', () => {
-    const { big } = bigDoc();
-    const r = ask(`결정 문서: ${big} 「목록 칩」`);
-    assert.equal(r.out.hookSpecificOutput.permissionDecision, undefined);
-    assert.match(r.out.hookSpecificOutput.additionalContext, /^지시문 점검 알림: .*묶음: <경로>/);
-    assert.equal(ask(`결정 문서: ${big} §3`).out.hookSpecificOutput.permissionDecision, undefined);
+  it('잘리는 크기 바로 아래는 두고 바로 위부터 막는다', () => {
+    const edge = path.join(dir, 'edge.diff');
+    fs.writeFileSync(edge, 'x'.repeat(30_000));
+    assert.equal(bigDiffProblem(`리뷰할 diff는 ${edge} 이다`), '');
+    fs.writeFileSync(edge, 'x'.repeat(30_001));
+    assert.match(bigDiffProblem(`리뷰할 diff는 ${edge} 이다`), /edge\.diff/);
   });
-
-  it('출구 `묶음: 없음(까닭)`이나 묶음 줄이 있으면 통과한다', () => {
-    const { big } = bigDoc();
-    assert.equal(ask(`결정 문서: ${big}`, '묶음: 없음(읽기만 하는 점검)').out, null);
-    assert.equal(ask(`결정 문서: ${big}`, '묶음: 없음()').out.hookSpecificOutput.permissionDecision, 'deny');
-    const a = (() => { const w = fs.mkdtempSync(path.join(os.tmpdir(), 'brief-big2-')); return w; })();
-    assert.equal(ask(`결정 문서: ${big}`, `묶음: ${a}/x.md`).out, null);
+  it('작은 diff, 없는 파일, 그 줄에서 줄 범위를 준 지시는 막지 않는다', () => {
+    assert.equal(bigDiffProblem(`리뷰할 diff는 ${small} 이다`), '');
+    assert.equal(bigDiffProblem(`리뷰할 diff는 ${dir}/none.diff 이다`), '');
+    assert.equal(bigDiffProblem(`리뷰할 diff는 ${big} 이고 줄 범위 1~800, 801~1600으로 나눠 읽는다`), '');
+    assert.match(bigDiffProblem(`스크롤 offset 결함을 고쳤다.\n리뷰할 diff는 ${big} 이다`), /all\.diff/);
   });
+});
 
-  it('표시가 없는 문서, 머리 밖의 표시, 없는 파일, 상대 경로는 이 검사 밖이다', () => {
-    const { root } = bigDoc();
-    const plain = path.join(root, 'plain.md');
-    fs.writeFileSync(plain, '# 결정\n| 목록 칩 | 14px |\n');
-    assert.equal(ask(`결정 문서: ${plain}`).out, null);
-    const late = path.join(root, 'late.md');
-    fs.writeFileSync(late, '# 1\n2\n3\n4\n5\n6\n<!-- decision-doc -->\n');
-    assert.equal(ask(`결정 문서: ${late}`).out, null);
-    assert.equal(ask(`결정 문서: ${root}/nope.md`).out, null);
-    assert.equal(ask('결정 문서: docs/plan/BIG.md').out, null);
+describe('다시 리뷰를 새 리뷰어로 띄우는 지시', () => {
+  const { reReviewProblem } = createRequire(import.meta.url)(HOOK);
+  const log = (prompts) => {
+    const f = path.join(dir, `rereview-${Math.random().toString(16).slice(2)}.jsonl`);
+    fs.writeFileSync(f, prompts.map((p) => JSON.stringify({ message: { content: [{ type: 'tool_use', name: 'Agent', input: { subagent_type: 'opus-high', description: '최종 코드 리뷰', prompt: p } }] } })).join('\n'));
+    return f;
+  };
+  const ASK = '앞 리뷰 지적을 고친 커밋만 다시 리뷰한다. 범위는 abc..def';
+
+  it('앞서 띄운 최종 코드 리뷰가 있으면 막는다', () => {
+    assert.match(reReviewProblem(ASK, '최종 코드 리뷰', log(['첫 리뷰 지시'])), /SendMessage/);
   });
+  it('기록에 이번 호출만 있으면 막지 않는다', () => {
+    assert.equal(reReviewProblem(ASK, '최종 코드 리뷰', log([ASK])), '');
+  });
+  it('까닭 줄이 있거나 다른 일이거나 다시 리뷰가 아니면 막지 않는다', () => {
+    const f = log(['첫 리뷰 지시']);
+    assert.equal(reReviewProblem(`${ASK}\n새 리뷰어 까닭: 앞 리뷰와 범위가 다르다`, '최종 코드 리뷰', f), '');
+    assert.equal(reReviewProblem(ASK, '코드 정리 검토', f), '');
+    assert.equal(reReviewProblem('diff 전체를 리뷰한다', '최종 코드 리뷰', f), '');
+    assert.equal(reReviewProblem(ASK, '최종 코드 리뷰', ''), '');
+  });
+  it('description이 그냥 최종 코드 리뷰여도 본문의 다시 리뷰 표지로 잡고, 등급 풀이와 제품 동작 낱말은 막음 고침으로 읽지 않는다', () => {
+    const f = log(['첫 리뷰 지시']);
+    for (const p of [
+      '앞 리뷰의 권장 3건을 고친 커밋 abc를 다시 본다. 중간 확인은 고친 시험 파일만 돌린다.',
+      '앞 리뷰 고칠 것 2건과 사소 1건을 고친 커밋을 본다. 헛막음을 줄이려고 정규식을 고쳤다',
+      '다시 리뷰: 권장 2건 고침. 심각도는 높음, 중간, 낮음으로 적고 위치를 붙인다',
+      '재리뷰: 훅이 차단한 명령은 쪼개지 않는다. 고친 파일 시험만 돌린다',
+      '앞 리뷰 지적 고친 커밋을 본다. 지적마다 등급(높음: 머지 막음, 중간: 머지 전 고침, 낮음: 뒤에 고쳐도 됨)을 붙인다',
+      '앞 리뷰 지적 고친 커밋을 본다. 판정(운영에 넣어도 됨, 막음 N건을 고친 뒤 넣음)을 적는다',
+      '앞 리뷰 지적 고친 커밋을 본다. 심각도(막음, 고침, 사소함)를 적는다',
+      '앞 리뷰 권장을 고친 커밋이다. 이번 범위는 목록 저장(실패하면 저장을 막음)의 고침이다',
+      '앞 리뷰 권장을 고친 커밋이다. 11번 판정(다시 리뷰 표지, 막음 고침 표지)을 본다',
+      '이 일은 앞 최종 코드 리뷰(막음 0, 권장 7)의 고침 커밋을 다시 리뷰하는 것이다',
+      '앞선 최종 코드 리뷰(막음 0건)와 재리뷰 뒤에 들어간 화면 고침만 본다',
+    ]) assert.match(reReviewProblem(p, '최종 코드 리뷰', f), /SendMessage/, p);
+  });
+  it('앞 리뷰나 번호에 붙은 막음을 고쳤다는 말이 있으면 새 리뷰어로 둔다', () => {
+    const f = log(['첫 리뷰 지시']);
+    for (const p of [
+      '앞 리뷰 막음 1, 3을 고친 커밋 abc..def를 다시 리뷰한다',
+      '리뷰 반영 커밋이 앞 리뷰의 막음(빈 목록에서 오류가 나는 것)을 실제로 풀고 새 결함을 들이지 않았는지 본다',
+      '앞 최종 코드 리뷰의 막음 지적 고침이 지적을 풀었는지 본다',
+      '리뷰 지적(막음 1, 권장 6)을 빠짐없이 바르게 고쳤는지 본다',
+      '앞 리뷰의 중간 지적 셋(목록 화면과 상세 화면의 폭이 달라 열 때 제목 줄이 옮겨 감, 좁은 화면 틀이 화면보다 좁음, 문서 옛 꼴)을 고친 것이다',
+      '앞 최종 코드 리뷰가 짚은 막는 문제 넷을 고친 커밋을 본다',
+    ]) assert.equal(reReviewProblem(p, '최종 코드 리뷰', f), '', p);
+  });
+  it('첫 리뷰라고 밝힌 지시와 리뷰와 무관한 고침 커밋은 다시 리뷰로 보지 않는다', () => {
+    const f = log(['다른 묶음 첫 리뷰']);
+    for (const p of [
+      '앞 리뷰들과 다른 새 갈래의 첫 리뷰다',
+      '앞 리뷰와 겹치지 않게 새 커밋만 본다',
+      '리뷰 반영 방식을 새로 만든 커밋을 처음 본다',
+      '최종 코드 리뷰 뒤 고침 흐름을 바꾼 커밋의 첫 리뷰',
+      '목록 화면 줄을 고친 커밋 하나가 결정대로 동작하는지 본다',
+      '옮겨 온 것: 없음(앞 리뷰어의 결론을 넘기지 않는다. 독립으로 본다)',
+    ]) assert.equal(reReviewProblem(p, '최종 코드 리뷰', f), '', p);
+    assert.match(reReviewProblem('앞 리뷰 권장 고친 커밋을 처음 보는 눈으로 본다', '최종 코드 리뷰', f), /SendMessage/);
+  });
+});
 
-  it('회사 규칙 묶음이 안 깔리면 이 검사도 쉰다', () => {
-    const { big } = bigDoc();
-    const cfg = fs.mkdtempSync(path.join(os.tmpdir(), 'brief-big-cfg-'));
-    fs.mkdirSync(path.join(cfg, 'subagent-system'), { recursive: true });
-    fs.writeFileSync(path.join(cfg, 'subagent-system', 'bundles.lock.json'), JSON.stringify({ lockVersion: 1, installed: { routing: { options: [], parts: {} } } }));
-    assert.equal(ask(`결정 문서: ${big}`, '', { configDir: cfg }).out, null);
+describe('지시문에 실무자 대화 기록 경로를 주는 지시', () => {
+  const { notices } = createRequire(import.meta.url)(HOOK);
+  const base = `${GOAL}결정 문서: 없음(작은 판정)\n${FILLER}`;
+  it('tasks/*.output 경로가 있으면 마지막 보고를 .md로 주라고 알린다', () => {
+    const out = notices({ subagent_type: 'opus-low', description: '디자인 리뷰', prompt: `${base}\n앞 회차 지적은 /private/tmp/x/tasks/a1b2.output 에 있다` }, { company: true });
+    assert.ok(out.some((n) => /대화 기록 경로/.test(n) && /tasks\/a1b2\.output/.test(n)));
+  });
+  it('경로가 없으면 알리지 않는다', () => {
+    const out = notices({ subagent_type: 'opus-low', description: '디자인 리뷰', prompt: `${base}\n앞 회차 지적은 /private/tmp/x/r3.md 에 있다` }, { company: true });
+    assert.ok(!out.some((n) => /대화 기록 경로/.test(n)));
   });
 });

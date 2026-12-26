@@ -59,7 +59,7 @@ export function withDescriptionBlock(text, block) {
 }
 
 // 정의 description에서 설치 값은 첫 문장 뒤 일 이름 나열(과 설치 폴더에 따라 바뀌는 가이드 경로)이다. 첫 문장과 승급 전용 정의의 description 전체는 키트 몫이라
-// 견주고 맞출 때 가리지 않는다(설치본 검수 4회차 6번: 줄 전체를 가려 키트가 고친 첫 문장이 diff, sync, 커밋 검사에서 모두 빠졌다).
+// 견주고 맞출 때 가리지 않는다(줄 전체를 가려 키트가 고친 첫 문장이 diff, sync, 커밋 검사에서 모두 빠졌다).
 function descParts(key, text) {
   if (ESCALATION_ONLY_DEFS.has(key.replace(/^agents\//, '').replace(/\.md$/, ''))) return null;
   const d = descriptionOf(nl(text));

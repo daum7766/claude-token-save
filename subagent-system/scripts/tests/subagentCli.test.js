@@ -49,9 +49,9 @@ describe('usageLineFromArgs', () => {
 
   it('메모 첫머리에 agentId가 없으면 적지 않고 오류를 낸다', () => {
     assert.match(usageLineFromArgs([...without('memo'), '--memo', '9회차 고침 막음 3'], NOW).error, /agentId/);
-    assert.equal(usageLineFromArgs([...without('memo'), '--memo', 'a9dca0a99357f38f3 9회차 고침'], NOW).error, undefined);
+    assert.equal(usageLineFromArgs([...without('memo'), '--memo', 'a2222222222222222 9회차 고침'], NOW).error, undefined);
     assert.equal(usageLineFromArgs([...without('memo'), '--memo', 'ainstall-base-fixA-bfa918b3025a2e5c 이름 붙인 실무자'], NOW).error, undefined);
-    assert.equal(usageLineFromArgs([...without('memo'), '--memo', 'a9dca0a99357f38f3(이어서) 재지시'], NOW).error, undefined);
+    assert.equal(usageLineFromArgs([...without('memo'), '--memo', 'a2222222222222222(이어서) 재지시'], NOW).error, undefined);
   });
 
   it('%, 따옴표, 역슬래시, 한글은 그대로 남는다', () => {
@@ -296,7 +296,7 @@ describe('subagent-retro.js 회고 출력의 CLAUDE.md 정리 줄', () => {
     assert.deepEqual(JSON.parse(fs.readFileSync(e.config, 'utf8')), { retroMode: 'auto', removedDefs: ['x'] });
   });
 
-  // 까닭: 설치와 업데이트는 늘 읽히는 줄의 합으로 세는데 회고만 CLAUDE.md 한 파일로 세어 판정이 갈렸다(19회차 막음 1).
+  // 까닭: 설치와 업데이트는 늘 읽히는 줄의 합으로 세는데 회고만 CLAUDE.md 한 파일로 세어 판정이 갈렸다.
   it('CLAUDE.md는 80줄 이하여도 paths 없는 rules를 더해 81줄이면 정리 제안 대상이고, paths가 있는 rules는 더하지 않는다', () => {
     const e = setup({ claudeMd: lines(54), rules: { 'kit-a.md': lines(29), 'scoped.md': `---\npaths: ["src/**"]\n---\n${lines(40)}` } });
     const line = claudeLine(e);
@@ -439,6 +439,14 @@ describe('subagent-retro.js --check 실행', () => {
     assert.equal(r.status, 1);
     assert.match(r.stdout, /번역  opus-medium 2건  표의 칸 sonnet-low  마지막 2026-10-12/);
     assert.match(r.stdout, /문제 1건/);
+  });
+
+  it('지난 회고 앞 기록의 어긋남은 한 줄로만 알리고 문제로 세지 않는다', () => {
+    const mark = ['2026-10-13', '-', '회고', '2026-10-13T00:00:00Z', '1', '0', '-', '-', '메모'].join('\t') + '\n';
+    const r = run(setup({ usage: line('opus-medium', '번역') + mark + line('sonnet-low', '번역'), agents: good }));
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /지난 회고 앞 기록의 어긋남 1묶음 1건/);
+    assert.match(r.stdout, /문제 없음/);
   });
 });
 
@@ -675,7 +683,8 @@ describe('subagent-retro.js 회고 방식과 잠금 실행', () => {
   it('개인용 --due 마지막 줄에 묻기 줄이 없는 오래된 열린 항목을 밀린 제안으로 띄우고, 회사용과 결과가 붙은 항목은 띄우지 않는다', () => {
     const e = setup();
     const last = () => run(['--due'], e).stdout.trim().split('\n').at(-1);
-    // 이 파일은 SUBAGENT_TODAY를 2026-10-13으로 고정한다.
+    // kit-lint-ignore comment-date: 고정한 시계 값
+// 이 파일은 SUBAGENT_TODAY를 2026-10-13으로 고정한다.
     const day = (n) => new Date(Date.UTC(2026, 9, 13) - n * 86400000).toISOString().slice(0, 10);
     fs.writeFileSync(e.proposals, ['## 제안', '', '### 오래된 것', `- 출처: 탐색 ${day(10)}`, '### 어제 것', `- 출처: 탐색 ${day(1)}`, '### 오래됐지만 처리됨', `- 출처: 탐색 ${day(20)}`, '- 결과: 채택', '### 정책', '- 묻기: 정책', `- 출처: 탐색 ${day(30)}`, ''].join('\n'));
     fs.writeFileSync(e.config, JSON.stringify({ retroMode: 'auto', profile: 'personal' }));
@@ -1511,7 +1520,7 @@ describe('subagent-retro.js --docs와 --docs-done', () => {
   });
 });
 
-describe('subagent-retro.js 고침 기록 --fix와 --fixes', () => {
+describe('subagent-retro.js 고침 기록이 없을 때와 규칙 점검, 새 태그 알림', () => {
   const HEAD = ['시각', '프로젝트', '범위', '신호', '이름표', '고친 곳', '방식', '기준점', '메모', '뿌리'].join('\t');
   const setup = () => {
     const root = tmpDir();
@@ -1526,73 +1535,6 @@ describe('subagent-retro.js 고침 기록 --fix와 --fixes', () => {
     return [v.at, v.project, v.scope, v.signal, v.label, v.where, v.how, v.anchor, v.memo].join('\t');
   };
   const fixArgs = ['--fix', '--project', '/p/.claude/worktrees/w', '--signal', '정정', '--label', '태그', '--where', 'docs/A.md#절', '--how', '문장', '--memo', '메모', '--root', '장치 없음: 문서 규칙'];
-
-  // 고침 기록(피드백 묶음의 fix-log.js)이 없는 설치에서는 건너뛴다.
-  describe('--fix', { skip: missingFiles('subagent-system/scripts/fix-log.js') }, () => {
-    it('--session을 받아 정정 줄 메모에 세션 표시를 붙이고, 세션을 못 얻으면 경고를 stderr에 찍는다', () => {
-      const e = setup();
-      const withSession = run([...fixArgs, '--session', 'sess-1'], e);
-      assert.equal(withSession.status, 0, withSession.stderr);
-      assert.match(fs.readFileSync(e.fixes, 'utf8'), /세션=sess-1 메모/);
-      assert.ok(!withSession.stderr.includes('세션 id를 얻지 못해'));
-      const e2 = setup();
-      const without = run(fixArgs, e2);
-      assert.equal(without.status, 0, without.stderr);
-      assert.match(without.stderr, /세션 id를 얻지 못해/);
-    });
-
-    it('머리줄과 열 열 한 줄을 쓰고 범위, 시각, 기준점을 채우며 출력은 두 줄이다', () => {
-      const e = setup();
-      fs.writeFileSync(e.usage, [use('a1 x'), use('a2 y'), use('a3 z')].join('\n') + '\n');
-      const r = run(fixArgs, e);
-      assert.equal(r.status, 0, r.stderr);
-      const out = r.stdout.trim().split('\n');
-      assert.equal(out.length, 2);
-      assert.equal(out[0], `고침 기록에 한 줄 덧붙였습니다(${e.fixes})`);
-      const lines = fs.readFileSync(e.fixes, 'utf8').trim().split('\n');
-      assert.equal(lines[0], HEAD);
-      assert.equal(out[1], lines[1]);
-      const c = lines[1].split('\t');
-      assert.equal(c.length, 10);
-      assert.ok(!Number.isNaN(Date.parse(c[0])));
-      assert.deepEqual(c.slice(1), ['/p', '프로젝트', '정정', '태그', 'docs/A.md#절', '문장', '3', '메모', '장치 없음: 문서 규칙']);
-    });
-
-    it('두 번째 호출은 머리줄을 다시 쓰지 않고 줄만 덧붙인다', () => {
-      const e = setup();
-      run(fixArgs, e);
-      run([...fixArgs.slice(0, -1), '장치 없음: 다른 갈래'], e);
-      assert.equal(fs.readFileSync(e.fixes, 'utf8').trim().split('\n').filter((l) => l === HEAD).length, 1);
-      assert.equal(fs.readFileSync(e.fixes, 'utf8').trim().split('\n').length, 3);
-    });
-
-    it('필수 인자가 빠지거나 값이 집합 밖이면 종료 코드 1이고 파일을 만들지 않는다', () => {
-      const e = setup();
-      const without = (key) => fixArgs.filter((a, i) => a !== `--${key}` && fixArgs[i - 1] !== `--${key}`);
-      for (const key of ['project', 'signal', 'label', 'where', 'how', 'memo']) assert.equal(run(without(key), e).status, 1, key);
-      assert.equal(run(fixArgs.map((a) => (a === '문장' ? '고침' : a)), e).status, 1);
-      assert.equal(run(fixArgs.map((a) => (a === '정정' ? '불만' : a)), e).status, 1);
-      assert.equal(fs.existsSync(e.fixes), false);
-    });
-  });
-
-  describe('--fixes', { skip: missingFiles('subagent-system/scripts/fix-log.js') }, () => {
-    it('첫 줄이 처리할 것 건수이고 이어 처리할 것 줄, 효과 표, 태그 목록을 찍는다', () => {
-      const e = setup();
-      fs.writeFileSync(e.fixes, [HEAD, fixRow({ anchor: '0' })].join('\n') + '\n');
-      fs.writeFileSync(e.usage, [use('a1 모자람(태그): x'), use('b2 모자람(태그): y')].join('\n') + '\n');
-      const r = run(['--fixes'], e);
-      assert.equal(r.status, 0, r.stderr);
-      const out = r.stdout.split('\n');
-      assert.equal(out[0], '1');
-      assert.match(out[1], /^- 재발 태그: 모자람 2건\(agentId a1, b2\)[^\n]*A\.md#절[^\n]*스크립트 또는 훅$/);
-      assert.ok(r.stdout.includes('효과 표'));
-      assert.match(r.stdout, /이름표\s+고침\s+마지막 고침/);
-      assert.match(r.stdout, /태그\s+1\s+2026-10-20 문장\s+2\s+2\s+재발/);
-      assert.match(r.stdout, /태그 목록\n- 태그: 3건, 마지막 2026-10-20/);
-      assert.ok(!r.stdout.includes('경고'));
-    });
-  });
 
   // 깐 상태 기록에 피드백이 없으면 fix-log.js 파일이 있어도 고침 기록 칸은 비고 명령은 「피드백 없음」을 찍는다.
   describe('피드백 없음', () => {
@@ -1698,15 +1640,6 @@ describe('subagent-retro.js 고침 기록 --fix와 --fixes', () => {
 
   describe('--due', () => {
     const lines = (n) => Array.from({ length: n }, (_, i) => use(`a${i} 줄`)).join('\n') + '\n';
-
-    it('처리할 것이 있으면 마지막 줄에 그 자리에서 고칠 것 건수가 붙고 첫 줄 판정은 그대로다', { skip: missingFiles('subagent-system/scripts/fix-log.js') }, () => {
-      const e = setup();
-      fs.writeFileSync(e.usage, lines(3) + [use('a1 개선(태그): x')].join('\n') + '\n');
-      const r = run(['--due', '--project', '/p'], e);
-      const out = r.stdout.trim().split('\n');
-      assert.match(out[0], /^wait \d+$/);
-      assert.match(out.at(-1), /그 자리에서 고칠 것 1건$/);
-    });
 
     it('볼 날수가 지난 열린 실험이 있으면 마지막 줄에 볼 실험 건수가 붙고 장부가 없으면 붙지 않는다', { skip: missingFiles('subagent-system/scripts/work-metrics.js', 'subagent-system/scripts/work-score.js') }, () => {
       const e = setup();

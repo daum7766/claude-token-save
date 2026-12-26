@@ -165,7 +165,7 @@ describe('늘 읽히는 줄 수', () => {
   });
 });
 
-describe('findRemovableLines Opus 5.5 글의 지울 것', () => {
+describe('findRemovableLines Opus 5.5와 5.6 글의 지울 것', () => {
   const TEXT = [
     '- Think hard before answering.',
     '- 항상 step by step으로 풀어라.',
@@ -191,11 +191,19 @@ describe('findRemovableLines Opus 5.5 글의 지울 것', () => {
     ]);
   });
 
+  it('Opus 5.6 세션이면 5.5와 같은 줄에 문법을 버리라는 줄을 더 내고, 5.5에서는 그 줄을 내지 않는다', () => {
+    const text = `${TEXT}\n- Sacrifice grammar for concision.\n- 짧게 쓰려고 문법을 희생해도 된다.`;
+    const r = findRemovableLines(text, 'claude-opus-5-6[1m]');
+    assert.equal(r.applies, true);
+    assert.deepEqual(r.lines.map((l) => l.category), ['thinking-directive', 'thinking-directive', 'reasoning-echo', 'vague-design', 'terse-grammar', 'terse-grammar']);
+    assert.equal(findRemovableLines(text, 'claude-opus-5-5').lines.length, 4);
+  });
+
   it('다른 모델이면 적용하지 않고 줄을 내지 않는다', () => {
     assert.deepEqual(findRemovableLines(TEXT, 'claude-sonnet-5-5'), { applies: false, lines: [] });
   });
 
-  it('모델을 모르면 Opus 5.5 권고를 적용할지 정하지 않고 후보 줄은 함께 낸다', () => {
+  it('모델을 모르면 모델별 권고를 적용할지 정하지 않고 후보 줄은 함께 낸다', () => {
     const r = findRemovableLines(TEXT);
     assert.equal(r.applies, null);
     assert.equal(r.lines.length, 4);
@@ -239,7 +247,7 @@ describe('analyzeClaudeMd와 명령줄', () => {
     assert.equal(r.zones.length, 1);
     assert.equal(r.zoneEdits.length, 1);
     assert.deepEqual(r.lines.map((l) => [l.line, l.candidate]), [[2, 'policy'], [8, 'unknown'], [9, 'method']]);
-    assert.deepEqual(r.opus55.lines.map((l) => l.line), [8]);
+    assert.deepEqual(r.modelAdvice.lines.map((l) => l.line), [8]);
     assert.equal(r.loaded.total, 9);
     assert.equal(r.summary.confirmed, false);
     assert.equal(r.backupPath, `${file}.bak-claude-md-20260102-030405`);
@@ -248,7 +256,7 @@ describe('analyzeClaudeMd와 명령줄', () => {
   });
 });
 
-// 까닭: 설치, 업데이트, 회고가 같은 판정을 쓰게 한 함수다(19회차 막음 1, 2와 비용 1). 셋이 따로 세면 같은 상태에서 판정이 갈린다.
+// 까닭: 설치, 업데이트, 회고가 같은 판정을 쓰게 한 함수다. 셋이 따로 세면 같은 상태에서 판정이 갈린다.
 describe('claudeMdVerdict 설치, 업데이트, 회고가 함께 쓰는 정리 판정', () => {
   const configAt = (dir, obj) => write(dir, 'subagent-system/config.json', JSON.stringify(obj));
   const base = () => {
